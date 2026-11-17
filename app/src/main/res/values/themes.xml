@@ -1,3 +1,16 @@
 <resources>
+    <!-- Used by the lock overlay (it paints its own colors). -->
     <style name="Theme.PhraseLock" parent="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+    <!-- Settings screen: dark, matches the in-code palette in MainActivity. -->
+    <style name="Theme.PhraseLock.Settings" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">#0D1017</item>
+        <item name="android:statusBarColor">#0D1017</item>
+        <item name="android:navigationBarColor">#0D1017</item>
+        <item name="android:colorAccent">#7C8CFF</item>
+        <item name="android:colorControlActivated">#7C8CFF</item>
+        <item name="android:textColorPrimary">#EAEEF6</item>
+        <item name="android:textColorSecondary">#8C97A8</item>
+        <item name="android:textColorHint">#6B7586</item>
+    </style>
 </resources>

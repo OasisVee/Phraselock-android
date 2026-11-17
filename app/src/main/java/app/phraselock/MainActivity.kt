@@ -3,10 +3,17 @@ package app.phraselock
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,20 +26,38 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
+import java.text.DateFormat
+import java.util.Date
 
-/** Settings screen. Built in code (no XML layouts / no extra libraries) to keep the project small. */
+// ---- palette -----------------------------------------------------------------------------
+private val C_BG = Color.parseColor("#0D1017")
+private val C_CARD = Color.parseColor("#161B24")
+private val C_STROKE = Color.parseColor("#252C38")
+private val C_STROKE_STRONG = Color.parseColor("#3A4455")
+private val C_FIELD = Color.parseColor("#0F131A")
+private val C_TEXT = Color.parseColor("#EAEEF6")
+private val C_MUTED = Color.parseColor("#8C97A8")
+private val C_ACCENT = Color.parseColor("#7C8CFF")
+private val C_ACCENT_DIM = Color.parseColor("#262D55")
+private val C_GOOD = Color.parseColor("#3DDC97")
+private val C_GOOD_DIM = Color.parseColor("#143324")
+private val C_BAD = Color.parseColor("#FF6B6B")
+private val C_BAD_DIM = Color.parseColor("#3A1E24")
+
+private const val MP = ViewGroup.LayoutParams.MATCH_PARENT
+private const val WC = ViewGroup.LayoutParams.WRAP_CONTENT
+
+/** Settings screen, built in code (no XML layouts, no extra libraries). */
 class MainActivity : Activity() {
 
     private companion object {
@@ -42,26 +67,41 @@ class MainActivity : Activity() {
         const val REQ_NOTIF = 10
     }
 
+    private enum class Kind { PRIMARY, TONAL, OUTLINE, DANGER, LIGHT }
+
+    private class PermRow(val check: () -> Boolean, val chip: TextView, val btn: TextView)
+
     private lateinit var prefs: Prefs
     private lateinit var content: LinearLayout
-    private lateinit var enabledSwitch: Switch
-    private lateinit var overlayStatus: TextView
-    private lateinit var notifStatus: TextView
-    private lateinit var batteryStatus: TextView
-    private lateinit var statsView: TextView
-    private lateinit var pauseView: TextView
-    private lateinit var phraseEditor: EditText
     private var suppress = false
+
+    // views refreshed in onResume
+    private lateinit var masterSwitch: Switch
+    private lateinit var heroStatus: TextView
+    private lateinit var statLevel: TextView
+    private lateinit var statXp: TextView
+    private lateinit var statStreak: TextView
+    private lateinit var statDone: TextView
+    private lateinit var setupSummary: TextView
+    private lateinit var phraseCount: TextView
+    private lateinit var phraseEditor: EditText
+    private lateinit var pwStatus: TextView
+    private lateinit var pauseStatus: TextView
+    private val permRows = ArrayList<PermRow>()
+    private val themeSwatches = ArrayList<Pair<View, Int>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        val scroll = ScrollView(this)
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+        }
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(24), dp(18), dp(40))
+            setPadding(dp(16), dp(12), dp(16), dp(32))
         }
-        scroll.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scroll.addView(content, FrameLayout.LayoutParams(MP, WC))
         setContentView(scroll)
         buildUi()
     }
@@ -71,136 +111,325 @@ class MainActivity : Activity() {
         refreshStatus()
     }
 
-    // ------------------------------------------------------------------ UI
+    // ================================================================== screens
 
     private fun buildUi() {
-        content.addView(TextView(this).apply {
-            text = "PhraseLock"; textSize = 28f; setTypeface(typeface, Typeface.BOLD)
-        })
-        body("Shows a typing challenge every time you unlock your phone. It is a personal discipline tool, not a security feature.")
+        buildHero()
+        buildSetupCard()
+        buildPhrasesCard()
+        buildChallengeCard()
+        buildLookCard()
+        buildScheduleCard()
+        buildSafetyCard()
+        buildDiagnosticsCard()
 
-        enabledSwitch = switchRow("Show the challenge after every unlock", prefs.enabled) { on ->
-            if (suppress) return@switchRow
-            if (on) {
-                if (!Settings.canDrawOverlays(this)) {
-                    toast("Allow “Display over other apps” first")
-                    openOverlaySettings()
-                }
-                prefs.enabled = true
-                UnlockService.send(this)
-            } else {
-                prefs.enabled = false
-                UnlockService.stop(this)
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "" }
+        content.addView(
+            tv("PhraseLock v$version · based on PhraseLock by nanana677777 (MIT)", 11f, C_MUTED).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(22), 0, 0)
             }
-            refreshStatus()
+        )
+    }
+
+    private fun buildHero() {
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor("#4B57F0"), Color.parseColor("#8A4DF5"))
+            ).apply { cornerRadius = dpf(26) }
         }
 
-        header("1. Permissions")
-        overlayStatus = body("")
-        btn("Allow “Display over other apps”") { openOverlaySettings() }
-        notifStatus = body("")
-        btn("Allow notifications (needed for the Pause button)") { requestNotifications() }
-        batteryStatus = body("")
-        btn("Exempt from battery optimization") { requestBatteryExemption() }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val badge = FrameLayout(this).apply { background = rounded(Color.argb(50, 255, 255, 255), 16) }
+        badge.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_lock)
+                setColorFilter(Color.WHITE)
+            },
+            FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+        )
+        top.addView(badge, lp(dp(48), dp(48)))
 
-        header("2. Phrases")
-        body("One per line: phrase | category | difficulty (easy, normal, hard, extreme). Category and difficulty are optional.")
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(tv("PhraseLock", 22f, Color.WHITE, true))
+        heroStatus = tv("", 13f, Color.argb(225, 255, 255, 255))
+        titles.addView(heroStatus)
+        top.addView(titles, lp(0, WC, 1f).apply { marginStart = dp(14); marginEnd = dp(8) })
+
+        masterSwitch = Switch(this)
+        tintSwitch(
+            masterSwitch,
+            thumbOn = Color.WHITE, thumbOff = Color.argb(210, 255, 255, 255),
+            trackOn = Color.argb(120, 255, 255, 255), trackOff = Color.argb(50, 255, 255, 255)
+        )
+        masterSwitch.isChecked = prefs.enabled
+        masterSwitch.setOnCheckedChangeListener { _, on -> onMasterToggled(on) }
+        top.addView(masterSwitch)
+        hero.addView(top)
+
+        val stats = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        statLevel = statTile(stats, "Level")
+        statXp = statTile(stats, "XP")
+        statStreak = statTile(stats, "Streak")
+        statDone = statTile(stats, "Done")
+        hero.addView(stats, lp(MP, WC).apply { topMargin = dp(18) })
+
+        hero.addView(
+            actionBtn("Preview the challenge", Kind.LIGHT) { preview() },
+            lp(MP, WC).apply { topMargin = dp(14) }
+        )
+        content.addView(hero, lp(MP, WC))
+    }
+
+    private fun onMasterToggled(on: Boolean) {
+        if (suppress) return
+        if (on) {
+            if (!Settings.canDrawOverlays(this)) {
+                toast("Allow “Display over other apps” first")
+                openOverlaySettings()
+            }
+            prefs.enabled = true
+            UnlockService.send(this)
+        } else {
+            prefs.enabled = false
+            UnlockService.stop(this)
+        }
+        refreshStatus()
+    }
+
+    private fun buildSetupCard() {
+        setupSummary = tv("", 12f, C_MUTED)
+        val c = card("Setup", "Three quick permissions so unlocks can be caught reliably.", setupSummary)
+        permRow(
+            c, "Display over other apps", "Required to show the challenge",
+            { Settings.canDrawOverlays(this) }, "Allowed", "Allow"
+        ) { openOverlaySettings() }
+        permRow(
+            c, "Notifications", "Shows the Pause button",
+            { notificationsAllowed() }, "Allowed", "Allow"
+        ) { requestNotifications() }
+        permRow(
+            c, "Battery optimization", "Stops Android from killing the watcher",
+            {
+                (getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)
+            }, "Exempt", "Exempt"
+        ) { requestBatteryExemption() }
+    }
+
+    private fun buildPhrasesCard() {
+        phraseCount = tv("", 12f, C_MUTED)
+        val c = card("Phrases", "One per line: phrase | category | difficulty. The last two are optional.", phraseCount)
         phraseEditor = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            minLines = 6
+            minLines = 5
             gravity = Gravity.TOP or Gravity.START
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(C_TEXT)
+            setHintTextColor(C_MUTED)
+            background = rounded(C_FIELD, 12, C_STROKE)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             setText(Phrases.toLines(prefs.phrases))
         }
-        content.addView(phraseEditor)
-        btn("Save phrases") {
-            val items = Phrases.parseLines(phraseEditor.text.toString())
-            if (items.isEmpty()) toast("Add at least one phrase") else {
-                prefs.phrases = items
-                toast("Saved ${items.size} phrases")
-            }
-        }
-        btn("Import file and add (TXT / CSV / JSON)") { pickFile("*/*", REQ_IMPORT_ADD) }
-        btn("Import file and replace all") { pickFile("*/*", REQ_IMPORT_REPLACE) }
-
-        header("3. Rules")
-        numberRow("Rounds to complete", prefs.requiredRepeats) { prefs.requiredRepeats = it.coerceIn(1, 20) }
-        spinnerRow("Difficulty", Phrases.DIFFICULTIES, Phrases.DIFFICULTIES.indexOf(prefs.difficulty)) {
-            prefs.difficulty = Phrases.DIFFICULTIES[it]
-        }
-        switchRow("Prefer harder phrases (weighted)", prefs.difficultyWeighting) { prefs.difficultyWeighting = it }
-        switchRow("Ignore upper/lower case", prefs.caseInsensitive) { prefs.caseInsensitive = it }
-        switchRow("Clear the box after a typo", prefs.resetOnError) { prefs.resetOnError = it }
-        switchRow("…but keep the correct beginning", prefs.keepCorrect) { prefs.keepCorrect = it }
-        switchRow("Block pasting", prefs.disablePaste) { prefs.disablePaste = it }
-        numberRow("Wait before typing (seconds)", prefs.minDelaySeconds) { prefs.minDelaySeconds = it.coerceIn(0, 300) }
-        numberRow("Wrong attempts before lockout (0 = never)", prefs.maxAttempts) { prefs.maxAttempts = it.coerceIn(0, 50) }
-        numberRow("Lockout length (seconds)", prefs.lockoutSeconds) { prefs.lockoutSeconds = it.coerceIn(1, 600) }
-
-        header("4. Look")
-        textRow("Title", prefs.title) { prefs.title = it }
-        spinnerRow("Theme", Themes.all.map { it.name }, prefs.themeIndex) { prefs.themeIndex = it }
-        switchRow("Show round counter", prefs.showRoundCounter) { prefs.showRoundCounter = it }
-        switchRow("Show typing progress bar", prefs.showProgress) { prefs.showProgress = it }
-        switchRow("Show level / XP / streak line", prefs.showStatsLine) { prefs.showStatsLine = it }
-        btn("Choose background image") { pickFile("image/*", REQ_BACKGROUND) }
-        btn("Remove background image") {
-            File(filesDir, "background.img").delete()
-            toast("Background removed")
-        }
-
-        header("5. Schedule")
-        switchRow("Only challenge during these times", prefs.scheduleEnabled) { prefs.scheduleEnabled = it }
-        val days = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-        val dayRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        days.forEachIndexed { idx, name ->
-            dayRow.addView(CheckBox(this).apply {
-                text = name
-                textSize = 11f
-                isChecked = prefs.scheduleDays.contains(idx.toString())
-                setOnCheckedChangeListener { _, _ ->
-                    val sb = StringBuilder()
-                    for (i in 0 until dayRow.childCount) {
-                        if ((dayRow.getChildAt(i) as CheckBox).isChecked) sb.append(i)
-                    }
-                    prefs.scheduleDays = sb.toString()
+        c.addView(phraseEditor, lp(MP, WC))
+        btnRow(
+            c,
+            actionBtn("Save phrases", Kind.PRIMARY) {
+                val items = Phrases.parseLines(phraseEditor.text.toString())
+                if (items.isEmpty()) toast("Add at least one phrase") else {
+                    prefs.phrases = items
+                    updatePhraseCount()
+                    toast("Saved ${items.size} phrases")
                 }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        content.addView(dayRow)
-        textRow("From (HH:mm)", prefs.scheduleStart) { prefs.scheduleStart = it }
-        textRow("Until (HH:mm)", prefs.scheduleEnd) { prefs.scheduleEnd = it }
+            }
+        )
+        btnRow(
+            c,
+            actionBtn("Import & add", Kind.TONAL) { pickFile("*/*", REQ_IMPORT_ADD) },
+            actionBtn("Import & replace", Kind.TONAL) { pickFile("*/*", REQ_IMPORT_REPLACE) }
+        )
+        updatePhraseCount()
+    }
 
-        header("6. Safety")
-        body("Set an emergency password and test it before relying on this. Android can't stop you pulling down the notification shade, so the Pause button there is the ultimate escape hatch unless you turn it off.")
-        btn("Set / change emergency password") { passwordFlow() }
-        numberRow("“Are you sure?” screens before the password", prefs.emergencyConfirmations) {
-            prefs.emergencyConfirmations = it.coerceIn(0, 5)
+    private fun buildChallengeCard() {
+        val c = card("Challenge", "How hard it is to get past.")
+        stepperRow(c, "Rounds", "Phrases to type per unlock", prefs.requiredRepeats, 1, 20) {
+            prefs.requiredRepeats = it
         }
-        switchRow("Allow “Pause 15 min” in the notification", prefs.allowPauseFromNotification) {
+        c.addView(tv("Difficulty", 15f).apply { setPadding(0, dp(8), 0, dp(4)) })
+        chipGroup(
+            c,
+            Phrases.DIFFICULTIES.map { d -> d.replaceFirstChar { it.uppercase() } },
+            Phrases.DIFFICULTIES.indexOf(prefs.difficulty).coerceAtLeast(0)
+        ) { prefs.difficulty = Phrases.DIFFICULTIES[it] }
+        toggleRow(c, "Prefer harder phrases", "Weights picks toward higher difficulty", prefs.difficultyWeighting) {
+            prefs.difficultyWeighting = it
+        }
+        divider(c)
+        toggleRow(c, "Ignore upper / lower case", null, prefs.caseInsensitive) { prefs.caseInsensitive = it }
+        toggleRow(c, "Clear the box after a typo", null, prefs.resetOnError) { prefs.resetOnError = it }
+        toggleRow(c, "Keep the correct beginning", "Only clears the part after your first mistake", prefs.keepCorrect) {
+            prefs.keepCorrect = it
+        }
+        toggleRow(c, "Block pasting", null, prefs.disablePaste) { prefs.disablePaste = it }
+        divider(c)
+        stepperRow(c, "Wait before typing", "Seconds of forced delay", prefs.minDelaySeconds, 0, 120, 5, { if (it == 0) "Off" else "${it}s" }) {
+            prefs.minDelaySeconds = it
+        }
+        stepperRow(c, "Attempts before lockout", "Wrong submits allowed", prefs.maxAttempts, 0, 20, 1, { if (it == 0) "Off" else "$it" }) {
+            prefs.maxAttempts = it
+        }
+        stepperRow(c, "Lockout length", "Seconds locked out", prefs.lockoutSeconds, 5, 300, 5, { "${it}s" }) {
+            prefs.lockoutSeconds = it
+        }
+    }
+
+    private fun buildLookCard() {
+        val c = card("Look", "What the challenge screen looks like.")
+        c.addView(tv("Title", 15f).apply { setPadding(0, 0, 0, dp(6)) })
+        textField(c, "Type to unlock", prefs.title) { prefs.title = it }
+        c.addView(tv("Theme", 15f).apply { setPadding(0, dp(14), 0, dp(8)) })
+        themeRow(c)
+        divider(c)
+        toggleRow(c, "Round counter", null, prefs.showRoundCounter) { prefs.showRoundCounter = it }
+        toggleRow(c, "Typing progress bar", null, prefs.showProgress) { prefs.showProgress = it }
+        toggleRow(c, "Level / XP / streak line", null, prefs.showStatsLine) { prefs.showStatsLine = it }
+        btnRow(
+            c,
+            actionBtn("Background image", Kind.TONAL) { pickFile("image/*", REQ_BACKGROUND) },
+            actionBtn("Remove", Kind.OUTLINE) {
+                File(filesDir, "background.img").delete()
+                toast("Background removed")
+            }
+        )
+    }
+
+    private fun buildScheduleCard() {
+        val c = card("Schedule", "Skip the challenge outside the hours you choose.")
+        val detail = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (prefs.scheduleEnabled) View.VISIBLE else View.GONE
+        }
+        toggleRow(c, "Only challenge during set hours", null, prefs.scheduleEnabled) {
+            prefs.scheduleEnabled = it
+            detail.visibility = if (it) View.VISIBLE else View.GONE
+        }
+        c.addView(detail, lp(MP, WC))
+        dayChips(detail)
+        btnRow(
+            detail,
+            timeButton("From", { prefs.scheduleStart }) { prefs.scheduleStart = it },
+            timeButton("Until", { prefs.scheduleEnd }) { prefs.scheduleEnd = it }
+        )
+    }
+
+    private fun buildSafetyCard() {
+        val c = card("Safety", "Your way out if something goes wrong.")
+        c.addView(
+            tv(
+                "Android won't let an app block the notification shade, so the Pause button there always works unless you turn it off below. Set an emergency password and test it before relying on this.",
+                12.5f, Color.parseColor("#FFD28A")
+            ).apply {
+                background = rounded(Color.parseColor("#2B2212"), 12)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            },
+            lp(MP, WC).apply { bottomMargin = dp(8) }
+        )
+        val pwRow = rowLayout(c)
+        pwRow.addView(labels("Emergency password", "Lets you skip the challenge"), lp(0, WC, 1f))
+        pwStatus = tv("", 12f, C_MUTED).apply { setPadding(0, 0, dp(10), 0) }
+        pwRow.addView(pwStatus)
+        pwRow.addView(actionBtn("Change", Kind.TONAL) { passwordFlow() }.apply {
+            setPadding(dp(14), dp(8), dp(14), dp(8)); textSize = 13f
+        })
+        stepperRow(c, "“Are you sure?” screens", "Shown before the password prompt", prefs.emergencyConfirmations, 0, 5) {
+            prefs.emergencyConfirmations = it
+        }
+        toggleRow(c, "Pause button in notification", "Pause for 15 minutes from the shade", prefs.allowPauseFromNotification) {
             prefs.allowPauseFromNotification = it
             if (prefs.enabled) UnlockService.send(this, UnlockService.ACTION_REFRESH)
         }
-        pauseView = body("")
-        btn("Pause for 15 minutes") { pause(15) }
-        btn("Pause for 1 hour") { pause(60) }
-        btn("Resume now") {
-            prefs.pausedUntil = 0
-            if (prefs.enabled) UnlockService.send(this, UnlockService.ACTION_REFRESH)
-            refreshStatus()
-        }
+        divider(c)
+        pauseStatus = tv("", 13f, C_MUTED).apply { setPadding(0, dp(6), 0, dp(2)) }
+        c.addView(pauseStatus)
+        btnRow(
+            c,
+            actionBtn("Pause 15 min", Kind.TONAL) { pause(15) },
+            actionBtn("Pause 1 hour", Kind.TONAL) { pause(60) },
+            actionBtn("Resume", Kind.OUTLINE) {
+                prefs.pausedUntil = 0
+                if (prefs.enabled) UnlockService.send(this, UnlockService.ACTION_REFRESH)
+                refreshStatus()
+            }
+        )
+    }
 
-        header("7. Try it")
-        btn("Preview the challenge now") {
-            if (!Settings.canDrawOverlays(this)) {
-                toast("Allow “Display over other apps” first"); openOverlaySettings()
-            } else UnlockService.send(this, UnlockService.ACTION_PREVIEW)
-        }
-        statsView = body("")
+    private fun buildDiagnosticsCard() {
+        val c = card("Diagnostics", "If unlocks aren't caught: lock, unlock once, then open the log.")
+        btnRow(
+            c,
+            actionBtn("Show event log", Kind.TONAL) { showLog() },
+            actionBtn("Clear", Kind.OUTLINE) { Diag.clear(this); toast("Log cleared") }
+        )
+    }
 
-        header("8. Diagnostics")
-        body("If unlocks aren't caught: lock the phone, unlock it once, then open the log and send it to me.")
-        btn("Show event log") { showLog() }
-        btn("Clear event log") { Diag.clear(this); toast("Log cleared") }
+    // ================================================================== status / actions
+
+    private fun refreshStatus() {
+        suppress = true
+        masterSwitch.isChecked = prefs.enabled
+        suppress = false
+
+        val overlayOk = Settings.canDrawOverlays(this)
+        heroStatus.text = when {
+            !overlayOk -> "Needs “Display over other apps”"
+            !prefs.enabled -> "Off — switch on to challenge every unlock"
+            prefs.isPaused() -> "Paused until " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(prefs.pausedUntil))
+            else -> "Active — watching for unlocks"
+        }
+        statLevel.text = prefs.level.toString()
+        statXp.text = prefs.xp.toString()
+        statStreak.text = prefs.firstTryStreak.toString()
+        statDone.text = prefs.completions.toString()
+
+        var ready = 0
+        for (p in permRows) {
+            val ok = p.check()
+            if (ok) ready++
+            p.chip.visibility = if (ok) View.VISIBLE else View.GONE
+            p.btn.visibility = if (ok) View.GONE else View.VISIBLE
+        }
+        setupSummary.text = "$ready of ${permRows.size} ready"
+        setupSummary.setTextColor(if (ready == permRows.size) C_GOOD else C_MUTED)
+
+        pwStatus.text = if (prefs.hasEmergencyPassword) "Set" else "Not set"
+        pwStatus.setTextColor(if (prefs.hasEmergencyPassword) C_GOOD else C_MUTED)
+        pauseStatus.text = if (prefs.isPaused())
+            "Paused until " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(prefs.pausedUntil))
+        else "Not paused"
+    }
+
+    private fun updatePhraseCount() {
+        phraseCount.text = "${prefs.phrases.size} phrases"
+    }
+
+    private fun preview() {
+        if (!Settings.canDrawOverlays(this)) {
+            toast("Allow “Display over other apps” first")
+            openOverlaySettings()
+        } else UnlockService.send(this, UnlockService.ACTION_PREVIEW)
+    }
+
+    private fun pause(minutes: Int) {
+        prefs.pausedUntil = System.currentTimeMillis() + minutes * 60_000L
+        if (prefs.enabled) UnlockService.send(this, UnlockService.ACTION_REFRESH)
+        refreshStatus()
     }
 
     private fun showLog() {
@@ -219,39 +448,18 @@ class MainActivity : Activity() {
             .setView(sv)
             .setPositiveButton("Close", null)
             .setNeutralButton("Copy") { _, _ ->
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("PhraseLock log", text))
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("PhraseLock log", text))
                 toast("Copied")
             }
             .show()
     }
 
-    // ------------------------------------------------------------------ status
-
-    private fun refreshStatus() {
-        suppress = true
-        enabledSwitch.isChecked = prefs.enabled
-        suppress = false
-        overlayStatus.text = "Display over other apps: " + if (Settings.canDrawOverlays(this)) "allowed ✓" else "NOT allowed ✗"
-        notifStatus.text = "Notifications: " + if (notificationsAllowed()) "allowed ✓" else "not allowed"
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        batteryStatus.text = "Battery optimization exemption: " + if (pm.isIgnoringBatteryOptimizations(packageName)) "granted ✓" else "not granted"
-        pauseView.text = if (prefs.isPaused())
-            "Paused until " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(prefs.pausedUntil))
-        else "Not paused"
-        statsView.text = "Level ${prefs.level} · XP ${prefs.xp} · First-try streak ${prefs.firstTryStreak} · Completed ${prefs.completions}"
-    }
+    // ================================================================== permissions
 
     private fun notificationsAllowed() =
-        Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-
-    private fun pause(minutes: Int) {
-        prefs.pausedUntil = System.currentTimeMillis() + minutes * 60_000L
-        if (prefs.enabled) UnlockService.send(this, UnlockService.ACTION_REFRESH)
-        refreshStatus()
-    }
-
-    // ------------------------------------------------------------------ permissions
+        Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     private fun openOverlaySettings() {
         startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -275,7 +483,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ------------------------------------------------------------------ files
+    // ================================================================== files
 
     private fun pickFile(mime: String, req: Int) {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -312,6 +520,7 @@ class MainActivity : Activity() {
             if (items.isEmpty()) { toast("No phrases found in that file"); return }
             prefs.phrases = if (replace) items else prefs.phrases + items
             phraseEditor.setText(Phrases.toLines(prefs.phrases))
+            updatePhraseCount()
             toast("Imported ${items.size} phrases")
         } catch (e: Exception) {
             toast("Could not read that file")
@@ -329,7 +538,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ------------------------------------------------------------------ emergency password
+    // ================================================================== emergency password
 
     private fun passwordFlow() {
         if (prefs.hasEmergencyPassword) {
@@ -342,6 +551,7 @@ class MainActivity : Activity() {
     private fun newPassword() = askText("New emergency password (leave empty to remove)") { pw ->
         prefs.setEmergencyPassword(pw)
         toast(if (pw.isEmpty()) "Emergency password removed" else "Emergency password saved")
+        refreshStatus()
     }
 
     private fun askText(title: String, onOk: (String) -> Unit) {
@@ -354,81 +564,315 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ------------------------------------------------------------------ view helpers
+    // ================================================================== UI building blocks
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun dpf(v: Int) = v * resources.displayMetrics.density
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 
-    private fun header(t: String) {
-        content.addView(TextView(this).apply {
-            text = t; textSize = 18f; setTypeface(typeface, Typeface.BOLD); setPadding(0, dp(24), 0, dp(6))
-        })
-    }
+    private fun lp(w: Int, h: Int, weight: Float = 0f): LinearLayout.LayoutParams =
+        if (weight > 0f) LinearLayout.LayoutParams(w, h, weight) else LinearLayout.LayoutParams(w, h)
 
-    private fun body(t: String): TextView {
-        val v = TextView(this).apply { text = t; textSize = 14f; alpha = 0.85f; setPadding(0, dp(4), 0, dp(4)) }
-        content.addView(v)
-        return v
-    }
-
-    private fun btn(label: String, onClick: () -> Unit): Button {
-        val b = Button(this).apply { text = label; isAllCaps = false; setOnClickListener { onClick() } }
-        content.addView(b)
-        return b
-    }
-
-    private fun switchRow(label: String, initial: Boolean, onChange: (Boolean) -> Unit): Switch {
-        val s = Switch(this).apply {
-            text = label; isChecked = initial
-            setPadding(0, dp(8), 0, dp(8))
-            setOnCheckedChangeListener { _, v -> onChange(v) }
+    private fun rounded(fill: Int, radiusDp: Int, stroke: Int? = null, strokeDp: Int = 1) =
+        GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = dpf(radiusDp)
+            if (stroke != null) setStroke(dp(strokeDp), stroke)
         }
-        content.addView(s)
+
+    private fun ripple(fill: Int, radiusDp: Int, stroke: Int? = null) = RippleDrawable(
+        ColorStateList.valueOf(Color.argb(46, 255, 255, 255)),
+        rounded(fill, radiusDp, stroke),
+        rounded(Color.WHITE, radiusDp)
+    )
+
+    private fun tv(text: CharSequence, sp: Float, color: Int = C_TEXT, bold: Boolean = false) =
+        TextView(this).apply {
+            this.text = text
+            textSize = sp
+            setTextColor(color)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+        }
+
+    private fun spacer(h: Int) = View(this).also { it.layoutParams = lp(MP, dp(h)) }
+
+    private fun divider(parent: LinearLayout) {
+        parent.addView(
+            View(this).apply { setBackgroundColor(C_STROKE) },
+            lp(MP, dp(1)).apply { topMargin = dp(6); bottomMargin = dp(6) }
+        )
+    }
+
+    private fun card(title: String, hint: String? = null, trailing: View? = null): LinearLayout {
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(C_CARD, 22, C_STROKE)
+            setPadding(dp(18), dp(16), dp(18), dp(14))
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(tv(title.uppercase(), 12f, C_ACCENT, true).apply { letterSpacing = 0.12f }, lp(0, WC, 1f))
+        if (trailing != null) head.addView(trailing)
+        c.addView(head)
+        if (hint != null) c.addView(tv(hint, 13f, C_MUTED).apply { setPadding(0, dp(4), 0, 0) })
+        c.addView(spacer(8))
+        content.addView(c, lp(MP, WC).apply { topMargin = dp(14) })
+        return c
+    }
+
+    private fun labels(title: String, sub: String?) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(tv(title, 15f))
+        if (sub != null) addView(tv(sub, 12f, C_MUTED).apply { setPadding(0, dp(2), 0, 0) })
+    }
+
+    private fun rowLayout(parent: LinearLayout): LinearLayout {
+        val r = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(9), 0, dp(9))
+        }
+        parent.addView(r, lp(MP, WC))
+        return r
+    }
+
+    private fun tintSwitch(s: Switch, thumbOn: Int, thumbOff: Int, trackOn: Int, trackOff: Int) {
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        s.thumbTintList = ColorStateList(states, intArrayOf(thumbOn, thumbOff))
+        s.trackTintList = ColorStateList(states, intArrayOf(trackOn, trackOff))
+    }
+
+    private fun toggleRow(parent: LinearLayout, title: String, sub: String?, checked: Boolean, onChange: (Boolean) -> Unit): Switch {
+        val r = rowLayout(parent)
+        r.addView(labels(title, sub), lp(0, WC, 1f).apply { marginEnd = dp(12) })
+        val s = Switch(this)
+        tintSwitch(s, Color.WHITE, Color.parseColor("#B9C2D0"), C_ACCENT, Color.parseColor("#2C3442"))
+        s.isChecked = checked
+        s.setOnCheckedChangeListener { _, v -> onChange(v) }
+        r.addView(s)
+        r.setOnClickListener { s.toggle() }
         return s
     }
 
-    private fun watcher(f: (String) -> Unit) = object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-        override fun afterTextChanged(s: Editable?) { f(s?.toString() ?: "") }
+    private fun roundBtn(label: String, onClick: () -> Unit) = TextView(this).apply {
+        text = label
+        textSize = 18f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(C_ACCENT)
+        gravity = Gravity.CENTER
+        background = ripple(C_ACCENT_DIM, 17)
+        isClickable = true
+        layoutParams = lp(dp(34), dp(34))
+        setOnClickListener { onClick() }
     }
 
-    private fun numberRow(label: String, initial: Int, onChange: (Int) -> Unit) {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        row.addView(TextView(this).apply { text = label }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(initial.toString())
-            minEms = 3
-            gravity = Gravity.END
-            addTextChangedListener(watcher { onChange(it.toIntOrNull() ?: 0) })
-        })
-        content.addView(row)
+    private fun stepperRow(
+        parent: LinearLayout, title: String, sub: String?, initial: Int, min: Int, max: Int,
+        step: Int = 1, fmt: (Int) -> String = { it.toString() }, onChange: (Int) -> Unit,
+    ) {
+        var v = initial.coerceIn(min, max)
+        val r = rowLayout(parent)
+        r.addView(labels(title, sub), lp(0, WC, 1f).apply { marginEnd = dp(8) })
+        val value = tv(fmt(v), 15f, C_TEXT, true).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(50)
+        }
+        fun bump(d: Int) {
+            v = (v + d).coerceIn(min, max)
+            value.text = fmt(v)
+            onChange(v)
+        }
+        r.addView(roundBtn("−") { bump(-step) })
+        r.addView(value)
+        r.addView(roundBtn("+") { bump(step) })
     }
 
-    private fun textRow(label: String, initial: String, onChange: (String) -> Unit) {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        row.addView(TextView(this).apply { text = label }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(EditText(this).apply {
+    private fun actionBtn(label: String, kind: Kind = Kind.TONAL, onClick: () -> Unit): TextView {
+        val (fill, fg, stroke) = when (kind) {
+            Kind.PRIMARY -> Triple(C_ACCENT, C_BG, null)
+            Kind.TONAL -> Triple(C_ACCENT_DIM, C_ACCENT, null)
+            Kind.OUTLINE -> Triple(Color.TRANSPARENT, C_TEXT, C_STROKE_STRONG)
+            Kind.DANGER -> Triple(C_BAD_DIM, C_BAD, null)
+            Kind.LIGHT -> Triple(Color.WHITE, Color.parseColor("#3A3FC0"), null)
+        }
+        return TextView(this).apply {
+            text = label
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(fg)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            isClickable = true
+            isFocusable = true
+            background = ripple(fill, 14, stroke)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun btnRow(parent: LinearLayout, vararg buttons: TextView) {
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        buttons.forEachIndexed { i, b ->
+            r.addView(b, lp(0, WC, 1f).apply { if (i > 0) marginStart = dp(8) })
+        }
+        parent.addView(r, lp(MP, WC).apply { topMargin = dp(10) })
+    }
+
+    private fun chipGroup(parent: LinearLayout, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val chips = ArrayList<TextView>()
+        fun paint(sel: Int) {
+            chips.forEachIndexed { i, chip ->
+                val on = i == sel
+                chip.setTextColor(if (on) C_BG else C_TEXT)
+                chip.background = ripple(if (on) C_ACCENT else C_FIELD, 18, if (on) null else C_STROKE)
+            }
+        }
+        options.forEachIndexed { i, label ->
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                isClickable = true
+                setOnClickListener { paint(i); onSelect(i) }
+            }
+            chips.add(chip)
+            row.addView(chip, lp(WC, WC).apply { marginEnd = dp(8) })
+        }
+        paint(selected)
+        scroll.addView(row)
+        parent.addView(scroll, lp(MP, WC).apply { bottomMargin = dp(4) })
+    }
+
+    private fun textField(parent: LinearLayout, hint: String, initial: String, onChange: (String) -> Unit) {
+        val et = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT
             setText(initial)
-            minEms = 8
-            addTextChangedListener(watcher { onChange(it) })
-        })
-        content.addView(row)
+            this.hint = hint
+            textSize = 15f
+            setTextColor(C_TEXT)
+            setHintTextColor(C_MUTED)
+            background = rounded(C_FIELD, 12, C_STROKE)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) { onChange(s?.toString() ?: "") }
+            })
+        }
+        parent.addView(et, lp(MP, WC))
     }
 
-    private fun spinnerRow(label: String, options: List<String>, selected: Int, onChange: (Int) -> Unit) {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        row.addView(TextView(this).apply { text = label }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val sp = Spinner(this)
-        sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, options)
-        sp.setSelection(selected.coerceIn(0, options.lastIndex))
-        sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { onChange(pos) }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
+    private fun themeRow(parent: LinearLayout) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        Themes.all.forEachIndexed { i, t ->
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                isClickable = true
+                setOnClickListener { prefs.themeIndex = i; paintSwatches() }
+            }
+            val dot = View(this)
+            col.addView(dot, lp(dp(48), dp(48)))
+            col.addView(tv(t.name, 11f, C_MUTED).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) })
+            themeSwatches.add(dot to i)
+            row.addView(col, lp(0, WC, 1f))
         }
-        row.addView(sp)
-        content.addView(row)
+        parent.addView(row, lp(MP, WC))
+        paintSwatches()
+    }
+
+    private fun paintSwatches() {
+        for ((v, i) in themeSwatches) {
+            val t = Themes.all[i]
+            val sel = prefs.themeIndex == i
+            v.background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, intArrayOf(t.bg, t.panel, t.accent)
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke(dp(if (sel) 3 else 1), if (sel) C_TEXT else C_STROKE_STRONG)
+            }
+        }
+    }
+
+    private fun dayChips(parent: LinearLayout) {
+        val letters = listOf("M", "T", "W", "T", "F", "S", "S")
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        letters.forEachIndexed { i, l ->
+            val dayChar = i.toString()[0]
+            val chip = TextView(this).apply {
+                text = l
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                isClickable = true
+            }
+            fun paint() {
+                val on = prefs.scheduleDays.contains(dayChar)
+                chip.setTextColor(if (on) C_BG else C_TEXT)
+                chip.background = ripple(if (on) C_ACCENT else C_FIELD, 20, if (on) null else C_STROKE)
+            }
+            chip.setOnClickListener {
+                val set = prefs.scheduleDays.toSet().toMutableSet()
+                if (!set.add(dayChar)) set.remove(dayChar)
+                prefs.scheduleDays = set.sorted().joinToString("")
+                paint()
+            }
+            paint()
+            row.addView(chip, lp(0, dp(40), 1f).apply { marginStart = dp(2); marginEnd = dp(2) })
+        }
+        parent.addView(row, lp(MP, WC).apply { topMargin = dp(6) })
+    }
+
+    private fun timeButton(prefix: String, get: () -> String, set: (String) -> Unit): TextView {
+        val b = actionBtn("$prefix ${get()}", Kind.TONAL) {}
+        b.setOnClickListener {
+            val p = get().split(":")
+            val h = p.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
+            val m = p.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+            TimePickerDialog(this, { _, hh, mm ->
+                val s = "%02d:%02d".format(hh, mm)
+                set(s)
+                b.text = "$prefix $s"
+            }, h, m, true).show()
+        }
+        return b
+    }
+
+    private fun permRow(
+        parent: LinearLayout, title: String, sub: String, check: () -> Boolean,
+        okLabel: String, actionLabel: String, onAction: () -> Unit,
+    ) {
+        val r = rowLayout(parent)
+        r.addView(labels(title, sub), lp(0, WC, 1f).apply { marginEnd = dp(10) })
+        val chip = tv(okLabel, 12f, C_GOOD, true).apply {
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = rounded(C_GOOD_DIM, 14)
+        }
+        val btn = actionBtn(actionLabel, Kind.PRIMARY, onAction).apply {
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            textSize = 13f
+        }
+        r.addView(chip)
+        r.addView(btn)
+        permRows.add(PermRow(check, chip, btn))
+    }
+
+    private fun statTile(row: LinearLayout, label: String): TextView {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(10))
+            background = rounded(Color.argb(40, 255, 255, 255), 14)
+        }
+        val v = tv("0", 20f, Color.WHITE, true)
+        col.addView(v)
+        col.addView(tv(label, 11f, Color.argb(205, 255, 255, 255)))
+        row.addView(col, lp(0, WC, 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
+        return v
     }
 }
