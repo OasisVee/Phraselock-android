@@ -27,7 +27,23 @@ object Phrases {
         return if (WEIGHTS.containsKey(x)) x else "normal"
     }
 
-    /** Editor format: one phrase per line, "phrase | category | difficulty" (last two optional). */
+    /** Key used to decide whether two phrases are duplicates (ignores case and surrounding spaces). */
+    fun key(text: String) = text.trim().lowercase()
+
+    /** Drops later duplicates, keeping the first occurrence of each phrase. */
+    fun dedupe(items: List<PhraseItem>): List<PhraseItem> {
+        val seen = HashSet<String>()
+        return items.filter { seen.add(key(it.text)) }
+    }
+
+    /** The entries of [incoming] that aren't already in [existing] (and aren't repeated within [incoming]). */
+    fun mergeNew(existing: List<PhraseItem>, incoming: List<PhraseItem>): List<PhraseItem> {
+        val seen = HashSet<String>()
+        existing.forEach { seen.add(key(it.text)) }
+        return incoming.filter { seen.add(key(it.text)) }
+    }
+
+    /** Bulk-paste format: one phrase per line, "phrase | category | difficulty" (last two optional). */
     fun toLines(items: List<PhraseItem>) =
         items.joinToString("\n") { "${it.text} | ${it.category} | ${it.difficulty}" }
 

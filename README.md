@@ -13,6 +13,7 @@ unlock the phone, a full-screen typing challenge appears and you have to type th
 | `UnlockService` | Foreground service that registers a runtime receiver for `ACTION_USER_PRESENT` (sent whenever the keyguard is dismissed). That broadcast can't be declared in the manifest on modern Android, hence the service. |
 | `LockOverlay` | Draws the challenge as a `TYPE_APPLICATION_OVERLAY` window (needs "Display over other apps"). An overlay, rather than an Activity, avoids Android's background-activity-start limits and stays on top if you press Home or open Recents. Back is swallowed. |
 | `BootReceiver` | Restarts the service after reboot and shows the challenge right away (boot completes *after* the first unlock). |
+| `PhrasesActivity` | Phrase manager for big lists: search, difficulty/category filters, sorting, a virtualized list, per-phrase edit/delete, paste-several, remove duplicates, delete-shown. |
 | `MainActivity` | Settings: phrases (+ TXT/CSV/JSON import, same formats as the Windows app), rounds, difficulty, case, paste block, wait, attempts/lockout, theme, background image, schedule, emergency password, pause, stats. |
 
 Ported from the Windows app: custom phrases + import, difficulty weighting, rounds, typo handling
@@ -44,7 +45,8 @@ download the `phraselock-debug-apk` artifact, and install `app-debug.apk` (allow
 * Worst case: reboot into safe mode (disables third-party apps) and uninstall.
 * Paste blocking blocks the paste menu and any single insert of 30+ characters; a keyboard's clipboard strip may
   still insert short phrases.
-* Phrases can't contain `|` in the editor (it separates category/difficulty); use a CSV/JSON import for that.
+* Phrases can contain `|` when added or edited one at a time in the phrase manager. In **Paste several phrases** `|` separates phrase / category / difficulty; use a CSV/JSON import for bulk phrases that contain it.
+* Importing with **Import & add** (and pasting several) skips phrases already in the list, ignoring case.
 
 ## Notes
 

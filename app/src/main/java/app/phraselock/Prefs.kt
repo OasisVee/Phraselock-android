@@ -90,17 +90,29 @@ class Prefs(ctx: Context) {
     val level: Int get() = xp / 100 + 1
 
     // --- phrases ---------------------------------------------------------------
+    // The list can grow to thousands of entries, so the parsed result is cached (shared by every
+    // Prefs instance) and only re-parsed when the stored JSON actually changes. Treat the returned
+    // list as read-only; copy it before modifying.
+    private class CachedPhrases(val raw: String, val list: List<PhraseItem>)
+
+    private companion object {
+        @Volatile var cachedPhrases: CachedPhrases? = null
+    }
+
     var phrases: List<PhraseItem>
         get() {
             val raw = sp.getString("phrases_json", null) ?: return Phrases.DEFAULTS
+            cachedPhrases?.let { if (it.raw == raw) return it.list }
             return try {
                 val arr = JSONArray(raw)
-                val out = ArrayList<PhraseItem>()
+                val out = ArrayList<PhraseItem>(arr.length())
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     out.add(PhraseItem(o.getString("t"), o.optString("c", "General"), o.optString("d", "normal")))
                 }
-                if (out.isEmpty()) Phrases.DEFAULTS else out
+                val result: List<PhraseItem> = if (out.isEmpty()) Phrases.DEFAULTS else out
+                cachedPhrases = CachedPhrases(raw, result)
+                result
             } catch (e: Exception) {
                 Phrases.DEFAULTS
             }
@@ -110,7 +122,9 @@ class Prefs(ctx: Context) {
             value.forEach {
                 arr.put(JSONObject().put("t", it.text).put("c", it.category).put("d", it.difficulty))
             }
-            sp.edit().putString("phrases_json", arr.toString()).apply()
+            val json = arr.toString()
+            sp.edit().putString("phrases_json", json).apply()
+            if (value.isNotEmpty()) cachedPhrases = CachedPhrases(json, value.toList())
         }
 
     // --- emergency password (PBKDF2, never stored in clear) --------------------

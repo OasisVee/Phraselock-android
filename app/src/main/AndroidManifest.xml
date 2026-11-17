@@ -26,6 +26,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".PhrasesActivity"
+            android:exported="false"
+            android:theme="@style/Theme.PhraseLock.Settings"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".UnlockService"
             android:exported="false"

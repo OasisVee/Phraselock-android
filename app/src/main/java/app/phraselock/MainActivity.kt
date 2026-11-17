@@ -40,22 +40,22 @@ import java.text.DateFormat
 import java.util.Date
 
 // ---- palette -----------------------------------------------------------------------------
-private val C_BG = Color.parseColor("#0D1017")
-private val C_CARD = Color.parseColor("#161B24")
-private val C_STROKE = Color.parseColor("#252C38")
-private val C_STROKE_STRONG = Color.parseColor("#3A4455")
-private val C_FIELD = Color.parseColor("#0F131A")
-private val C_TEXT = Color.parseColor("#EAEEF6")
-private val C_MUTED = Color.parseColor("#8C97A8")
-private val C_ACCENT = Color.parseColor("#7C8CFF")
-private val C_ACCENT_DIM = Color.parseColor("#262D55")
-private val C_GOOD = Color.parseColor("#3DDC97")
-private val C_GOOD_DIM = Color.parseColor("#143324")
-private val C_BAD = Color.parseColor("#FF6B6B")
-private val C_BAD_DIM = Color.parseColor("#3A1E24")
+internal val C_BG = Color.parseColor("#0D1017")
+internal val C_CARD = Color.parseColor("#161B24")
+internal val C_STROKE = Color.parseColor("#252C38")
+internal val C_STROKE_STRONG = Color.parseColor("#3A4455")
+internal val C_FIELD = Color.parseColor("#0F131A")
+internal val C_TEXT = Color.parseColor("#EAEEF6")
+internal val C_MUTED = Color.parseColor("#8C97A8")
+internal val C_ACCENT = Color.parseColor("#7C8CFF")
+internal val C_ACCENT_DIM = Color.parseColor("#262D55")
+internal val C_GOOD = Color.parseColor("#3DDC97")
+internal val C_GOOD_DIM = Color.parseColor("#143324")
+internal val C_BAD = Color.parseColor("#FF6B6B")
+internal val C_BAD_DIM = Color.parseColor("#3A1E24")
 
-private const val MP = ViewGroup.LayoutParams.MATCH_PARENT
-private const val WC = ViewGroup.LayoutParams.WRAP_CONTENT
+internal const val MP = ViewGroup.LayoutParams.MATCH_PARENT
+internal const val WC = ViewGroup.LayoutParams.WRAP_CONTENT
 
 /** Settings screen, built in code (no XML layouts, no extra libraries). */
 class MainActivity : Activity() {
@@ -84,7 +84,7 @@ class MainActivity : Activity() {
     private lateinit var statDone: TextView
     private lateinit var setupSummary: TextView
     private lateinit var phraseCount: TextView
-    private lateinit var phraseEditor: EditText
+    private lateinit var phraseSummary: TextView
     private lateinit var pwStatus: TextView
     private lateinit var pauseStatus: TextView
     private val permRows = ArrayList<PermRow>()
@@ -224,29 +224,13 @@ class MainActivity : Activity() {
 
     private fun buildPhrasesCard() {
         phraseCount = tv("", 12f, C_MUTED)
-        val c = card("Phrases", "One per line: phrase | category | difficulty. The last two are optional.", phraseCount)
-        phraseEditor = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            minLines = 5
-            gravity = Gravity.TOP or Gravity.START
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setTextColor(C_TEXT)
-            setHintTextColor(C_MUTED)
-            background = rounded(C_FIELD, 12, C_STROKE)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            setText(Phrases.toLines(prefs.phrases))
-        }
-        c.addView(phraseEditor, lp(MP, WC))
+        val c = card("Phrases", "Search, filter, edit and organize your list.", phraseCount)
+        phraseSummary = tv("", 13f, C_TEXT)
+        c.addView(phraseSummary)
         btnRow(
             c,
-            actionBtn("Save phrases", Kind.PRIMARY) {
-                val items = Phrases.parseLines(phraseEditor.text.toString())
-                if (items.isEmpty()) toast("Add at least one phrase") else {
-                    prefs.phrases = items
-                    updatePhraseCount()
-                    toast("Saved ${items.size} phrases")
-                }
+            actionBtn("Manage phrases", Kind.PRIMARY) {
+                startActivity(Intent(this, PhrasesActivity::class.java))
             }
         )
         btnRow(
@@ -408,6 +392,8 @@ class MainActivity : Activity() {
         setupSummary.text = "$ready of ${permRows.size} ready"
         setupSummary.setTextColor(if (ready == permRows.size) C_GOOD else C_MUTED)
 
+        updatePhraseCount() // the manager screen may have changed the list
+
         pwStatus.text = if (prefs.hasEmergencyPassword) "Set" else "Not set"
         pwStatus.setTextColor(if (prefs.hasEmergencyPassword) C_GOOD else C_MUTED)
         pauseStatus.text = if (prefs.isPaused())
@@ -416,7 +402,14 @@ class MainActivity : Activity() {
     }
 
     private fun updatePhraseCount() {
-        phraseCount.text = "${prefs.phrases.size} phrases"
+        val list = prefs.phrases
+        phraseCount.text = if (list.size == 1) "1 phrase" else "${list.size} phrases"
+        val byDiff = list.groupingBy { it.difficulty }.eachCount()
+        val levels = Phrases.DIFFICULTIES.drop(1).mapNotNull { d ->
+            byDiff[d]?.let { n -> "${d.replaceFirstChar { c -> c.uppercase() }} $n" }
+        }
+        val cats = list.map { it.category.lowercase() }.toSet().size
+        phraseSummary.text = levels.joinToString(" · ") + if (cats > 1) "\n$cats categories" else ""
     }
 
     private fun preview() {
@@ -516,12 +509,30 @@ class MainActivity : Activity() {
     private fun importPhrases(uri: Uri, replace: Boolean) {
         try {
             val text = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
-            val items = Phrases.parseImport(displayName(uri), text)
-            if (items.isEmpty()) { toast("No phrases found in that file"); return }
-            prefs.phrases = if (replace) items else prefs.phrases + items
-            phraseEditor.setText(Phrases.toLines(prefs.phrases))
-            updatePhraseCount()
-            toast("Imported ${items.size} phrases")
+            val parsed = Phrases.parseImport(displayName(uri), text)
+            if (parsed.isEmpty()) { toast("No phrases found in that file"); return }
+            if (replace) {
+                val items = Phrases.dedupe(parsed)
+                val old = prefs.phrases.size
+                AlertDialog.Builder(this)
+                    .setTitle("Replace all phrases?")
+                    .setMessage("This swaps your $old current phrases for the ${items.size} in that file. It can't be undone.")
+                    .setPositiveButton("Replace") { _, _ ->
+                        prefs.phrases = items
+                        updatePhraseCount()
+                        toast("Imported ${items.size} phrases")
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            } else {
+                val current = prefs.phrases
+                val fresh = Phrases.mergeNew(current, parsed)
+                if (fresh.isEmpty()) { toast("Nothing new — all ${parsed.size} were already in your list"); return }
+                prefs.phrases = current + fresh
+                updatePhraseCount()
+                val skipped = parsed.size - fresh.size
+                toast("Added ${fresh.size} phrases" + if (skipped > 0) " ($skipped duplicates skipped)" else "")
+            }
         } catch (e: Exception) {
             toast("Could not read that file")
         }
