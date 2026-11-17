@@ -1,5 +1,6 @@
 package app.phraselock
 
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,9 +11,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -20,11 +22,13 @@ import java.text.DateFormat
 import java.util.Date
 
 /**
- * Foreground service that listens for ACTION_USER_PRESENT (sent when the keyguard is dismissed,
- * i.e. every unlock) and puts the typing challenge on screen as a full-screen overlay.
+ * Foreground service that detects unlocks and puts the typing challenge on screen.
  *
- * ACTION_USER_PRESENT cannot be declared in the manifest on modern Android, so it has to be
- * registered at runtime from a long-lived component. That is why this is a foreground service.
+ * Two independent detectors feed the same trigger:
+ *  1. ACTION_USER_PRESENT (sent when the keyguard is dismissed).
+ *  2. A fallback: on SCREEN_ON, poll KeyguardManager.isKeyguardLocked until it turns false.
+ *     This also covers phones with no lock screen / swipe-only lock, where USER_PRESENT is unreliable.
+ * Whichever fires first wins; the other is ignored for that screen-on cycle.
  */
 class UnlockService : Service() {
 
@@ -36,7 +40,6 @@ class UnlockService : Service() {
         const val EXTRA_MINUTES = "minutes"
         private const val CHANNEL = "status"
         private const val NOTIF_ID = 1
-        private const val TAG = "PhraseLock"
 
         fun send(ctx: Context, action: String? = null, minutes: Int = 0) {
             val i = Intent(ctx, UnlockService::class.java)
@@ -52,23 +55,65 @@ class UnlockService : Service() {
 
     private lateinit var prefs: Prefs
     private var overlay: LockOverlay? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var cycleHandled = false
+    private var pollTicks = 0
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_USER_PRESENT) maybeShow(preview = false)
+            when (intent.action) {
+                Intent.ACTION_USER_PRESENT -> {
+                    Diag.log(context, "USER_PRESENT received")
+                    trigger("USER_PRESENT")
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    Diag.log(context, "SCREEN_ON")
+                    cycleHandled = false
+                    startKeyguardPoll()
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    Diag.log(context, "SCREEN_OFF")
+                    cycleHandled = false
+                    stopKeyguardPoll()
+                }
+            }
+        }
+    }
+
+    private val poll = object : Runnable {
+        override fun run() {
+            val km = getSystemService(KeyguardManager::class.java)
+            val locked = km.isKeyguardLocked
+            if (pollTicks == 0) Diag.log(this@UnlockService, "keyguard locked=$locked at screen-on")
+            if (!locked) {
+                Diag.log(this@UnlockService, "keyguard unlocked (poll)")
+                trigger("keyguard poll")
+                return
+            }
+            if (++pollTicks > 300) { // ~2 minutes; USER_PRESENT is still the backup after that
+                Diag.log(this@UnlockService, "keyguard poll gave up after 2 min")
+                return
+            }
+            handler.postDelayed(this, 400)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
-        ContextCompat.registerReceiver(
-            this, receiver, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED
-        )
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        // These are protected system broadcasts, so only the system can send them even when "exported".
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        Diag.log(this, "service created, receivers registered")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startAsForeground()
+        Diag.log(this, "service started (action=${intent?.action ?: "none"})")
         when (intent?.action) {
             ACTION_PAUSE -> {
                 val m = intent.getIntExtra(EXTRA_MINUTES, 15)
@@ -80,13 +125,18 @@ class UnlockService : Service() {
                 if (prefs.isPaused()) dismissOverlay()
                 refreshNotification()
             }
-            ACTION_SHOW_NOW -> maybeShow(preview = false)
-            ACTION_PREVIEW -> maybeShow(preview = true)
+            ACTION_SHOW_NOW -> {
+                cycleHandled = true
+                maybeShow(preview = false, source = "boot")
+            }
+            ACTION_PREVIEW -> maybeShow(preview = true, source = "preview")
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        Diag.log(this, "service destroyed")
+        stopKeyguardPoll()
         try { unregisterReceiver(receiver) } catch (_: Exception) {}
         dismissOverlay()
         super.onDestroy()
@@ -96,17 +146,49 @@ class UnlockService : Service() {
 
     // ------------------------------------------------------------------------------
 
-    private fun maybeShow(preview: Boolean) {
+    private fun startKeyguardPoll() {
+        stopKeyguardPoll()
+        pollTicks = 0
+        handler.postDelayed(poll, 600) // let the keyguard state settle after the screen wakes
+    }
+
+    private fun stopKeyguardPoll() {
+        handler.removeCallbacks(poll)
+    }
+
+    private fun trigger(source: String) {
+        stopKeyguardPoll()
+        val existing = overlay
+        if (existing != null) { existing.refocus(); return }
+        if (cycleHandled) {
+            Diag.log(this, "ignored $source (already handled for this unlock)")
+            return
+        }
+        cycleHandled = true
+        maybeShow(preview = false, source = source)
+    }
+
+    private fun maybeShow(preview: Boolean, source: String) {
         val existing = overlay
         if (existing != null) { existing.refocus(); return }
         if (!preview) {
-            if (!prefs.enabled || prefs.isPaused() || !Schedule.within(prefs)) return
+            val why = when {
+                !prefs.enabled -> "switch is off"
+                prefs.isPaused() -> "paused"
+                !Schedule.within(prefs) -> "outside schedule"
+                else -> null
+            }
+            if (why != null) {
+                Diag.log(this, "skipped ($source): $why")
+                return
+            }
         }
         if (!Settings.canDrawOverlays(this)) {
-            Log.w(TAG, "Overlay permission missing; cannot show the challenge")
+            Diag.log(this, "skipped ($source): 'Display over other apps' not granted")
             refreshNotification()
             return
         }
+        Diag.log(this, "showing overlay ($source)")
         val o = LockOverlay(this, prefs, preview) { overlay = null }
         overlay = o
         o.show()

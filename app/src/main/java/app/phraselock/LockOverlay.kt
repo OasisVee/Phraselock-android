@@ -107,6 +107,7 @@ class LockOverlay(
             refocus()
         } catch (e: Exception) {
             Log.e("PhraseLock", "Could not show overlay", e)
+            Diag.log(base, "overlay FAILED: ${e.javaClass.simpleName}: ${e.message}")
             root = null
             if (!done) { done = true; onFinished() }
         }
@@ -131,6 +132,7 @@ class LockOverlay(
     private fun finishChallenge(completed: Boolean) {
         if (done) return
         done = true
+        Diag.log(base, if (completed) "challenge completed" else "challenge closed without completing")
         if (completed && !preview) {
             prefs.completions += 1
             prefs.firstTryStreak = if (sessionErrors == 0) prefs.firstTryStreak + 1 else 0

@@ -196,6 +196,34 @@ class MainActivity : Activity() {
             } else UnlockService.send(this, UnlockService.ACTION_PREVIEW)
         }
         statsView = body("")
+
+        header("8. Diagnostics")
+        body("If unlocks aren't caught: lock the phone, unlock it once, then open the log and send it to me.")
+        btn("Show event log") { showLog() }
+        btn("Clear event log") { Diag.clear(this); toast("Log cleared") }
+    }
+
+    private fun showLog() {
+        val text = Diag.read(this)
+        val tv = TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val sv = ScrollView(this)
+        sv.addView(tv)
+        AlertDialog.Builder(this)
+            .setTitle("Event log (newest first)")
+            .setView(sv)
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Copy") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("PhraseLock log", text))
+                toast("Copied")
+            }
+            .show()
     }
 
     // ------------------------------------------------------------------ status
