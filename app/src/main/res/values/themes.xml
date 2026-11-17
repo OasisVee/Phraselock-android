@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.PhraseLock" parent="@android:style/Theme.DeviceDefault.NoActionBar" />
+</resources>

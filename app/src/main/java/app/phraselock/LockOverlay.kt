@@ -1,0 +1,476 @@
+package app.phraselock
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.Log
+import android.view.ContextThemeWrapper
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.graphics.ColorUtils
+import java.io.File
+import java.text.Normalizer
+
+private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+/** Swallows BACK so the overlay can't be dismissed with the back gesture. */
+private class GuardFrame(c: Context) : FrameLayout(c) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) return true
+        return super.dispatchKeyEvent(event)
+    }
+}
+
+/** EditText that can refuse paste from its context menu. */
+private class GuardedEditText(c: Context, var blockPaste: Boolean) : EditText(c) {
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if (blockPaste && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText)) return true
+        return super.onTextContextMenuItem(id)
+    }
+}
+
+/**
+ * The full-screen typing challenge, drawn as a TYPE_APPLICATION_OVERLAY window owned by
+ * UnlockService. Being an overlay (not an Activity) means it can appear straight after an
+ * unlock without Android's background-activity-start restrictions, and it stays on top if
+ * the user presses Home or opens Recents.
+ */
+class LockOverlay(
+    private val base: Context,
+    private val prefs: Prefs,
+    private val preview: Boolean,
+    private val onFinished: () -> Unit,
+) {
+    private val ctx: Context = ContextThemeWrapper(base, R.style.Theme_PhraseLock)
+    private val wm = base.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val imm = base.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    private val handler = Handler(Looper.getMainLooper())
+    private val th = Themes.all[prefs.themeIndex.coerceIn(0, Themes.all.lastIndex)]
+    private val items = Phrases.active(prefs)
+
+    private var root: FrameLayout? = null
+    private lateinit var challengePanel: LinearLayout
+    private lateinit var emergencyPanel: LinearLayout
+    private lateinit var roundView: TextView
+    private lateinit var phraseView: TextView
+    private lateinit var statusView: TextView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var input: GuardedEditText
+    private lateinit var submitBtn: Button
+
+    private var current = Phrases.DEFAULTS[0]
+    private var previousPhrase: String? = prefs.lastPhrase.ifEmpty { null }
+    private var round = 0
+    private var sessionErrors = 0
+    private var attempts = 0
+    private var lastLen = 0
+    private var emStep = 0
+    private var done = false
+    private var tick: Runnable? = null
+
+    private fun dp(v: Int) = (v * ctx.resources.displayMetrics.density).toInt()
+
+    // ------------------------------------------------------------------ lifecycle
+
+    fun show() {
+        try {
+            val view = buildUi()
+            root = view
+            newRound()
+            wm.addView(view, params())
+            if (prefs.minDelaySeconds > 0) {
+                countdown(prefs.minDelaySeconds, th.accent, { "Please wait… ${it}s" }) {}
+            }
+            refocus()
+        } catch (e: Exception) {
+            Log.e("PhraseLock", "Could not show overlay", e)
+            root = null
+            if (!done) { done = true; onFinished() }
+        }
+    }
+
+    /** Removes the window without recording anything. Safe to call twice. */
+    fun hide() {
+        tick?.let { handler.removeCallbacks(it) }
+        handler.removeCallbacksAndMessages(null)
+        val r = root ?: return
+        root = null
+        try { imm.hideSoftInputFromWindow(r.windowToken, 0) } catch (_: Exception) {}
+        try { wm.removeView(r) } catch (_: Exception) {}
+    }
+
+    fun refocus() {
+        if (root == null || !::input.isInitialized || emergencyPanel.visibility == View.VISIBLE) return
+        input.requestFocus()
+        handler.postDelayed({ imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }, 300)
+    }
+
+    private fun finishChallenge(completed: Boolean) {
+        if (done) return
+        done = true
+        if (completed && !preview) {
+            prefs.completions += 1
+            prefs.firstTryStreak = if (sessionErrors == 0) prefs.firstTryStreak + 1 else 0
+        }
+        hide()
+        onFinished()
+    }
+
+    private fun params() = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        0, // focusable + touchable, so the keyboard works
+        PixelFormat.OPAQUE
+    ).apply {
+        softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+        title = "PhraseLock"
+    }
+
+    // ------------------------------------------------------------------ UI
+
+    private fun buildUi(): FrameLayout {
+        val frame = GuardFrame(ctx)
+        frame.setBackgroundColor(th.bg)
+
+        loadBackground()?.let { bmp ->
+            val iv = ImageView(ctx)
+            iv.scaleType = ImageView.ScaleType.CENTER_CROP
+            iv.setImageBitmap(bmp)
+            frame.addView(iv, FrameLayout.LayoutParams(MATCH, MATCH))
+            val dim = View(ctx)
+            dim.setBackgroundColor(Color.argb(150, 0, 0, 0))
+            frame.addView(dim, FrameLayout.LayoutParams(MATCH, MATCH))
+        }
+
+        val scroll = ScrollView(ctx)
+        scroll.isFillViewport = true
+        val col = LinearLayout(ctx)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER
+        col.setPadding(dp(18), dp(18), dp(18), dp(18))
+        scroll.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
+        frame.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        challengePanel = panel()
+        emergencyPanel = panel()
+        emergencyPanel.visibility = View.GONE
+        col.addView(challengePanel, LinearLayout.LayoutParams(MATCH, WRAP))
+        col.addView(emergencyPanel, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        // --- challenge panel ---
+        challengePanel.addView(label(prefs.title.ifBlank { "Type to unlock" }, 22f, th.accent, bold = true))
+
+        roundView = label("", 13f, th.text)
+        roundView.alpha = 0.75f
+        if (prefs.showRoundCounter) challengePanel.addView(roundView)
+
+        phraseView = label("", 20f, th.text, bold = true)
+        phraseView.setPadding(0, dp(18), 0, dp(14))
+        challengePanel.addView(phraseView)
+
+        progressBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal)
+        progressBar.progressTintList = android.content.res.ColorStateList.valueOf(th.accent)
+        if (prefs.showProgress) challengePanel.addView(progressBar, LinearLayout.LayoutParams(MATCH, dp(8)))
+
+        input = GuardedEditText(ctx, prefs.disablePaste)
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        input.setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        input.imeOptions = EditorInfo.IME_ACTION_DONE
+        input.setTextColor(th.text)
+        input.setHintTextColor(ColorUtils.setAlphaComponent(th.text, 110))
+        input.hint = "Type the phrase here"
+        input.textSize = 18f
+        input.maxLines = 5
+        input.setOnEditorActionListener { _, actionId, event ->
+            if (actionId == EditorInfo.IME_ACTION_DONE || event?.keyCode == KeyEvent.KEYCODE_ENTER) {
+                submit(); true
+            } else false
+        }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val e = s ?: return
+                // Heuristic paste guard: gesture typing adds one word at a time, a paste adds a lot.
+                if (prefs.disablePaste && e.length - lastLen > 30) {
+                    lastLen = 0
+                    e.clear()
+                    setStatus("Pasting is disabled.", th.error)
+                    return
+                }
+                lastLen = e.length
+                updateProgress()
+            }
+        })
+        challengePanel.addView(input, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        statusView = label("", 14f, th.error)
+        statusView.setPadding(0, dp(8), 0, dp(4))
+        challengePanel.addView(statusView)
+
+        submitBtn = button("Submit", primary = true) { submit() }
+        challengePanel.addView(submitBtn)
+
+        if (prefs.showStatsLine) {
+            val stats = label("Level ${prefs.level} · XP ${prefs.xp} · First-try streak ${prefs.firstTryStreak}", 12f, th.text)
+            stats.alpha = 0.6f
+            stats.setPadding(0, dp(12), 0, 0)
+            challengePanel.addView(stats)
+        }
+
+        if (preview) {
+            challengePanel.addView(button("Close preview", primary = false) { finishChallenge(false) })
+        } else if (prefs.hasEmergencyPassword) {
+            challengePanel.addView(button("Emergency unlock", primary = false) {
+                emStep = 0
+                challengePanel.visibility = View.GONE
+                emergencyPanel.visibility = View.VISIBLE
+                renderEmergency()
+            })
+        }
+        return frame
+    }
+
+    private fun panel(): LinearLayout {
+        val p = LinearLayout(ctx)
+        p.orientation = LinearLayout.VERTICAL
+        p.setPadding(dp(20), dp(20), dp(20), dp(20))
+        p.background = GradientDrawable().apply {
+            setColor(th.panel)
+            cornerRadius = dp(20).toFloat()
+            setStroke(dp(1), ColorUtils.setAlphaComponent(th.accent, 140))
+        }
+        return p
+    }
+
+    private fun label(t: String, size: Float, color: Int, bold: Boolean = false): TextView {
+        val v = TextView(ctx)
+        v.text = t
+        v.textSize = size
+        v.setTextColor(color)
+        if (bold) v.setTypeface(v.typeface, Typeface.BOLD)
+        return v
+    }
+
+    private fun button(t: String, primary: Boolean, onClick: () -> Unit): Button {
+        val b = Button(ctx)
+        b.text = t
+        b.isAllCaps = false
+        val fill = if (primary) th.accent else Color.TRANSPARENT
+        b.setTextColor(if (primary) readableOn(th.accent) else th.text)
+        b.background = GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = dp(12).toFloat()
+            if (!primary) setStroke(dp(1), ColorUtils.setAlphaComponent(th.text, 90))
+        }
+        b.setOnClickListener { onClick() }
+        val lp = LinearLayout.LayoutParams(MATCH, WRAP)
+        lp.topMargin = dp(10)
+        b.layoutParams = lp
+        return b
+    }
+
+    private fun readableOn(bg: Int) =
+        if (ColorUtils.calculateLuminance(bg) > 0.5) Color.BLACK else Color.WHITE
+
+    private fun loadBackground(): Bitmap? {
+        val f = File(base.applicationContext.filesDir, "background.img")
+        if (!f.exists()) return null
+        return try {
+            val dm = ctx.resources.displayMetrics
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.path, bounds)
+            var s = 1
+            while (bounds.outWidth / (s * 2) >= dm.widthPixels && bounds.outHeight / (s * 2) >= dm.heightPixels) s *= 2
+            BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    // ------------------------------------------------------------------ challenge logic
+
+    private fun newRound() {
+        current = Phrases.pick(items, previousPhrase, prefs.difficultyWeighting)
+        previousPhrase = current.text
+        if (!preview) prefs.lastPhrase = current.text
+        phraseView.text = current.text
+        roundView.text = "Round ${round + 1} of ${prefs.requiredRepeats.coerceAtLeast(1)}"
+        progressBar.max = current.text.length
+        lastLen = 0
+        input.setText("")
+        updateProgress()
+    }
+
+    private fun ch(c: Char): Char {
+        var x = when (c) {
+            '\u2018', '\u2019' -> '\''
+            '\u201C', '\u201D' -> '"'
+            '\u2013', '\u2014' -> '-'
+            else -> c
+        }
+        if (prefs.caseInsensitive) x = x.lowercaseChar()
+        return x
+    }
+
+    private fun norm(s: String): String {
+        var t = Normalizer.normalize(s, Normalizer.Form.NFC).trim()
+        t = t.replace("\u2026", "...").replace(Regex("\\s+"), " ")
+        return t.map { ch(it) }.joinToString("")
+    }
+
+    private fun correctPrefix(typed: String, target: String): Int {
+        var i = 0
+        while (i < typed.length && i < target.length && ch(typed[i]) == ch(target[i])) i++
+        return i
+    }
+
+    private fun updateProgress() {
+        if (!prefs.showProgress) return
+        progressBar.progress = correctPrefix(input.text.toString(), current.text)
+    }
+
+    private fun setStatus(msg: String, color: Int) {
+        statusView.setTextColor(color)
+        statusView.text = msg
+    }
+
+    private fun setBusy(busy: Boolean) {
+        input.isEnabled = !busy
+        submitBtn.isEnabled = !busy
+        submitBtn.alpha = if (busy) 0.5f else 1f
+        if (!busy) refocus()
+    }
+
+    private fun countdown(seconds: Int, color: Int, message: (Int) -> String, onEnd: () -> Unit) {
+        tick?.let { handler.removeCallbacks(it) }
+        setBusy(true)
+        var left = seconds
+        val r = object : Runnable {
+            override fun run() {
+                if (left <= 0) {
+                    setBusy(false)
+                    statusView.text = ""
+                    onEnd()
+                    return
+                }
+                setStatus(message(left), color)
+                left--
+                handler.postDelayed(this, 1000)
+            }
+        }
+        tick = r
+        r.run()
+    }
+
+    private val errorLines = listOf(
+        "Not quite — try again.",
+        "That doesn't match. Look closely.",
+        "Typo detected. Try again.",
+        "Almost. Check every character.",
+    )
+
+    private fun submit() {
+        if (done || !input.isEnabled) return
+        val typedRaw = input.text.toString()
+        if (norm(typedRaw) == norm(current.text)) onCorrect() else onWrong(typedRaw)
+    }
+
+    private fun onCorrect() {
+        if (!preview) prefs.xp += 10 * Phrases.weight(current.difficulty)
+        round++
+        if (round >= prefs.requiredRepeats.coerceAtLeast(1)) {
+            finishChallenge(true)
+        } else {
+            setStatus("Correct.", th.accent)
+            newRound()
+        }
+    }
+
+    private fun onWrong(typedRaw: String) {
+        sessionErrors++
+        attempts++
+        setStatus(errorLines.random(), th.error)
+        if (prefs.resetOnError) {
+            if (prefs.keepCorrect) {
+                val n = correctPrefix(typedRaw, current.text)
+                input.setText(typedRaw.substring(0, n))
+                input.setSelection(input.text.length)
+            } else {
+                input.setText("")
+            }
+        }
+        val max = prefs.maxAttempts
+        if (max > 0 && attempts >= max) {
+            attempts = 0
+            countdown(prefs.lockoutSeconds.coerceAtLeast(1), th.error, { "Locked out — try again in ${it}s" }) {}
+        }
+    }
+
+    // ------------------------------------------------------------------ emergency unlock
+
+    private fun closeEmergency() {
+        emergencyPanel.visibility = View.GONE
+        challengePanel.visibility = View.VISIBLE
+        refocus()
+    }
+
+    private fun renderEmergency() {
+        emergencyPanel.removeAllViews()
+        val total = prefs.emergencyConfirmations.coerceIn(0, 5)
+        if (emStep < total) {
+            emergencyPanel.addView(label("Are you sure you want to skip the challenge? (${emStep + 1}/$total)", 18f, th.text))
+            emergencyPanel.addView(button("Continue anyway", primary = false) { emStep++; renderEmergency() })
+            emergencyPanel.addView(button("Back to the challenge", primary = true) { closeEmergency() })
+            return
+        }
+        emergencyPanel.addView(label("Enter your emergency password.", 18f, th.text))
+        val pw = GuardedEditText(ctx, false)
+        pw.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        pw.setTextColor(th.text)
+        pw.imeOptions = EditorInfo.IME_ACTION_DONE
+        val msg = label("", 14f, th.error)
+        val unlock = {
+            if (prefs.verifyEmergencyPassword(pw.text.toString())) {
+                if (!preview) prefs.firstTryStreak = 0
+                finishChallenge(false)
+            } else {
+                msg.text = "Wrong password."
+                pw.setText("")
+            }
+        }
+        pw.setOnEditorActionListener { _, _, _ -> unlock(); true }
+        emergencyPanel.addView(pw, LinearLayout.LayoutParams(MATCH, WRAP))
+        emergencyPanel.addView(msg)
+        emergencyPanel.addView(button("Unlock", primary = true) { unlock() })
+        emergencyPanel.addView(button("Back", primary = false) { closeEmergency() })
+        pw.requestFocus()
+        handler.postDelayed({ imm.showSoftInput(pw, InputMethodManager.SHOW_IMPLICIT) }, 300)
+    }
+}
