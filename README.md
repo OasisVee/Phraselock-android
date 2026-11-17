@@ -46,6 +46,7 @@ download the `phraselock-debug-apk` artifact, and install `app-debug.apk` (allow
 * Paste blocking blocks the paste menu and any single insert of 30+ characters; a keyboard's clipboard strip may
   still insert short phrases.
 * Phrases can contain `|` when added or edited one at a time in the phrase manager. In **Paste several phrases** `|` separates phrase / category / difficulty; use a CSV/JSON import for bulk phrases that contain it.
+* **Export phrases** (settings card or the phrase manager's ⋯ menu) saves TXT, CSV or JSON files that the importers can read back.
 * Importing with **Import & add** (and pasting several) skips phrases already in the list, ignoring case.
 
 ## Notes

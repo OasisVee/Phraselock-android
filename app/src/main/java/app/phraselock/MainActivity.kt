@@ -64,6 +64,7 @@ class MainActivity : Activity() {
         const val REQ_IMPORT_ADD = 1
         const val REQ_IMPORT_REPLACE = 2
         const val REQ_BACKGROUND = 3
+        const val REQ_EXPORT = 4
         const val REQ_NOTIF = 10
     }
 
@@ -87,6 +88,7 @@ class MainActivity : Activity() {
     private lateinit var phraseSummary: TextView
     private lateinit var pwStatus: TextView
     private lateinit var pauseStatus: TextView
+    private var pendingExport: PhraseExport.Format? = null
     private val permRows = ArrayList<PermRow>()
     private val themeSwatches = ArrayList<Pair<View, Int>>()
 
@@ -238,6 +240,7 @@ class MainActivity : Activity() {
             actionBtn("Import & add", Kind.TONAL) { pickFile("*/*", REQ_IMPORT_ADD) },
             actionBtn("Import & replace", Kind.TONAL) { pickFile("*/*", REQ_IMPORT_REPLACE) }
         )
+        btnRow(c, actionBtn("Export phrases", Kind.OUTLINE) { exportPhrases() })
         updatePhraseCount()
     }
 
@@ -495,6 +498,7 @@ class MainActivity : Activity() {
             REQ_IMPORT_ADD -> importPhrases(uri, replace = false)
             REQ_IMPORT_REPLACE -> importPhrases(uri, replace = true)
             REQ_BACKGROUND -> setBackground(uri)
+            REQ_EXPORT -> exportTo(uri)
         }
     }
 
@@ -536,6 +540,21 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             toast("Could not read that file")
         }
+    }
+
+    private fun exportPhrases() {
+        val items = prefs.phrases
+        PhraseExport.chooseFormat(this, items.size) { f ->
+            pendingExport = f
+            startActivityForResult(PhraseExport.createIntent(f), REQ_EXPORT)
+        }
+    }
+
+    private fun exportTo(uri: Uri) {
+        val f = PhraseExport.resolveFormat(this, uri, pendingExport)
+        pendingExport = null
+        val items = prefs.phrases
+        toast(if (PhraseExport.write(this, uri, f, items)) "Exported ${items.size} phrases" else "Could not write that file")
     }
 
     private fun setBackground(uri: Uri) {
@@ -880,10 +899,11 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, dp(10))
             background = rounded(Color.argb(40, 255, 255, 255), 14)
         }
-        val v = tv("0", 20f, Color.WHITE, true)
-        col.addView(v)
-        col.addView(tv(label, 11f, Color.argb(205, 255, 255, 255)))
-        row.addView(col, lp(0, WC, 1f).apply { marginStart = dp(3); marginEnd = dp(3) })
+        val v = tv("0", 20f, Color.WHITE, true).apply { gravity = Gravity.CENTER }
+        col.addView(v, lp(MP, WC))
+        col.addView(tv(label, 11f, Color.argb(205, 255, 255, 255)).apply { gravity = Gravity.CENTER }, lp(MP, WC))
+        val first = row.childCount == 0
+        row.addView(col, lp(0, WC, 1f).apply { if (!first) marginStart = dp(8) })
         return v
     }
 }

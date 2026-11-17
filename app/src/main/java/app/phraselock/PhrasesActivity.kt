@@ -3,6 +3,7 @@ package app.phraselock
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -44,6 +45,12 @@ class PhrasesActivity : Activity() {
     }
 
     private class Row(val root: LinearLayout, val text: TextView, val cat: TextView, val diff: TextView)
+
+    private companion object {
+        const val REQ_EXPORT = 1
+    }
+
+    private var pendingExport: PhraseExport.Format? = null
 
     private lateinit var prefs: Prefs
 
@@ -439,15 +446,35 @@ class PhrasesActivity : Activity() {
         m.menu.add(0, 1, 0, "Paste several phrases")
         m.menu.add(0, 2, 1, "Remove duplicates")
         m.menu.add(0, 3, 2, "Delete shown (${shown.size})")
+        m.menu.add(0, 4, 3, "Export phrases")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> pasteSeveral()
                 2 -> removeDuplicates()
                 3 -> deleteShown()
+                4 -> exportAll()
             }
             true
         }
         m.show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun exportAll() {
+        PhraseExport.chooseFormat(this, all.size) { f ->
+            pendingExport = f
+            startActivityForResult(PhraseExport.createIntent(f), REQ_EXPORT)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_EXPORT || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val f = PhraseExport.resolveFormat(this, uri, pendingExport)
+        pendingExport = null
+        toast(if (PhraseExport.write(this, uri, f, ArrayList(all))) "Exported ${all.size} phrases" else "Could not write that file")
     }
 
     private fun pasteSeveral() {

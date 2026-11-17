@@ -43,6 +43,24 @@ object Phrases {
         return incoming.filter { seen.add(key(it.text)) }
     }
 
+    // --- export (JSON / CSV re-import losslessly; TXT is phrases only) -------------
+    fun toJson(items: List<PhraseItem>): String {
+        val arr = org.json.JSONArray()
+        items.forEach {
+            arr.put(org.json.JSONObject().put("phrase", it.text).put("category", it.category).put("difficulty", it.difficulty))
+        }
+        return org.json.JSONObject().put("phrases", arr).toString(2)
+    }
+
+    private fun csvField(s: String) =
+        if (s.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+
+    fun toCsv(items: List<PhraseItem>): String =
+        "phrase,category,difficulty\n" +
+            items.joinToString("\n") { "${csvField(it.text)},${csvField(it.category)},${csvField(it.difficulty)}" } + "\n"
+
+    fun toTxt(items: List<PhraseItem>): String = items.joinToString("\n") { it.text } + "\n"
+
     /** Bulk-paste format: one phrase per line, "phrase | category | difficulty" (last two optional). */
     fun toLines(items: List<PhraseItem>) =
         items.joinToString("\n") { "${it.text} | ${it.category} | ${it.difficulty}" }
