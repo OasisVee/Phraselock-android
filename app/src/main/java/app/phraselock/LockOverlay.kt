@@ -4,9 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -103,8 +105,9 @@ class LockOverlay(
             wm.addView(view, params())
             if (prefs.minDelaySeconds > 0) {
                 countdown(prefs.minDelaySeconds, th.accent, { "Please wait… ${it}s" }) {}
+            } else {
+                refocus()
             }
-            refocus()
         } catch (e: Exception) {
             Log.e("PhraseLock", "Could not show overlay", e)
             Diag.log(base, "overlay FAILED: ${e.javaClass.simpleName}: ${e.message}")
@@ -210,9 +213,11 @@ class LockOverlay(
         input.textSize = 18f
         input.maxLines = 5
         input.setOnEditorActionListener { _, actionId, event ->
-            if (actionId == EditorInfo.IME_ACTION_DONE || event?.keyCode == KeyEvent.KEYCODE_ENTER) {
+            val isDone = actionId == EditorInfo.IME_ACTION_DONE && (event == null || event.action == KeyEvent.ACTION_DOWN)
+            val isEnterDown = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (isDone || isEnterDown) {
                 submit(); true
-            } else false
+            } else event?.keyCode == KeyEvent.KEYCODE_ENTER
         }
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -306,11 +311,26 @@ class LockOverlay(
         if (!f.exists()) return null
         return try {
             val dm = ctx.resources.displayMetrics
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(f.path, bounds)
-            var s = 1
-            while (bounds.outWidth / (s * 2) >= dm.widthPixels && bounds.outHeight / (s * 2) >= dm.heightPixels) s *= 2
-            BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+            if (Build.VERSION.SDK_INT >= 28) {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(f)) { decoder, info, _ ->
+                    val w = info.size.width
+                    val h = info.size.height
+                    if (w > 0 && h > 0 && dm.widthPixels > 0 && dm.heightPixels > 0) {
+                        var s = 1
+                        while (w / (s * 2) >= dm.widthPixels && h / (s * 2) >= dm.heightPixels) s *= 2
+                        if (s > 1) decoder.setTargetSampleSize(s)
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.path, bounds)
+                var s = 1
+                if (bounds.outWidth > 0 && bounds.outHeight > 0 && dm.widthPixels > 0 && dm.heightPixels > 0) {
+                    while (bounds.outWidth / (s * 2) >= dm.widthPixels && bounds.outHeight / (s * 2) >= dm.heightPixels) s *= 2
+                }
+                BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+            }
         } catch (t: Throwable) {
             null
         }
@@ -347,15 +367,35 @@ class LockOverlay(
         return t.map { ch(it) }.joinToString("")
     }
 
-    private fun correctPrefix(typed: String, target: String): Int {
-        var i = 0
-        while (i < typed.length && i < target.length && ch(typed[i]) == ch(target[i])) i++
-        return i
+    private fun correctPrefixBounds(typed: String, target: String): Pair<Int, Int> {
+        var ti = 0
+        var gi = 0
+        while (ti < typed.length && typed[ti].isWhitespace()) ti++
+        while (gi < target.length && target[gi].isWhitespace()) gi++
+        val startGi = gi
+        while (ti < typed.length && gi < target.length) {
+            if (typed[ti].isWhitespace() && target[gi].isWhitespace()) {
+                while (ti < typed.length && typed[ti].isWhitespace()) ti++
+                while (gi < target.length && target[gi].isWhitespace()) gi++
+                continue
+            }
+            if (typed[ti] == '\u2026' && target.startsWith("...", gi)) {
+                ti += 1; gi += 3; continue
+            }
+            if (target[gi] == '\u2026' && typed.startsWith("...", ti)) {
+                ti += 3; gi += 1; continue
+            }
+            if (ch(typed[ti]) == ch(target[gi])) {
+                ti++; gi++
+            } else break
+        }
+        val matched = gi - startGi
+        return (if (matched > 0) ti else 0) to matched
     }
 
     private fun updateProgress() {
         if (!prefs.showProgress) return
-        progressBar.progress = correctPrefix(input.text.toString(), current.text)
+        progressBar.progress = correctPrefixBounds(input.text.toString(), current.text).second
     }
 
     private fun setStatus(msg: String, color: Int) {
@@ -421,7 +461,7 @@ class LockOverlay(
         setStatus(errorLines.random(), th.error)
         if (prefs.resetOnError) {
             if (prefs.keepCorrect) {
-                val n = correctPrefix(typedRaw, current.text)
+                val n = correctPrefixBounds(typedRaw, current.text).first
                 input.setText(typedRaw.substring(0, n))
                 input.setSelection(input.text.length)
             } else {
@@ -467,7 +507,13 @@ class LockOverlay(
                 pw.setText("")
             }
         }
-        pw.setOnEditorActionListener { _, _, _ -> unlock(); true }
+        pw.setOnEditorActionListener { _, actionId, event ->
+            val isDone = actionId == EditorInfo.IME_ACTION_DONE && (event == null || event.action == KeyEvent.ACTION_DOWN)
+            val isEnterDown = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (isDone || isEnterDown) {
+                unlock(); true
+            } else event?.keyCode == KeyEvent.KEYCODE_ENTER
+        }
         emergencyPanel.addView(pw, LinearLayout.LayoutParams(MATCH, WRAP))
         emergencyPanel.addView(msg)
         emergencyPanel.addView(button("Unlock", primary = true) { unlock() })

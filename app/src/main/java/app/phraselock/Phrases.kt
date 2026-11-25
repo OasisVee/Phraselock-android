@@ -85,6 +85,8 @@ object Phrases {
             when {
                 n.endsWith(".json") -> parseJson(c)
                 n.endsWith(".csv") -> parseCsv(c)
+                n.endsWith(".txt") -> parseTxt(c)
+                c.trimStart().let { it.startsWith("{") || it.startsWith("[") } -> parseJson(c)
                 else -> parseTxt(c)
             }
         } catch (e: Exception) {
@@ -96,6 +98,9 @@ object Phrases {
         .filter { it.isNotEmpty() && !it.startsWith("#") }
         .map { PhraseItem(it) }
 
+    private fun org.json.JSONObject.strOr(key: String, def: String): String =
+        if (isNull(key)) def else optString(key, def).trim().ifEmpty { def }
+
     private fun parseJson(c: String): List<PhraseItem> {
         val trimmed = c.trim()
         val arr = if (trimmed.startsWith("[")) org.json.JSONArray(trimmed)
@@ -106,8 +111,10 @@ object Phrases {
             if (v is String) {
                 if (v.isNotBlank()) out.add(PhraseItem(v.trim()))
             } else if (v is org.json.JSONObject) {
-                val t = v.optString("phrase", v.optString("text", "")).trim()
-                if (t.isNotEmpty()) out.add(PhraseItem(t, v.optString("category", "General"), normDiff(v.optString("difficulty", "normal"))))
+                val t = if (!v.isNull("phrase")) v.optString("phrase", "").trim()
+                else if (!v.isNull("text")) v.optString("text", "").trim()
+                else ""
+                if (t.isNotEmpty()) out.add(PhraseItem(t, v.strOr("category", "General"), normDiff(v.strOr("difficulty", "normal"))))
             }
         }
         return out

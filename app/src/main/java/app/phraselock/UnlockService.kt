@@ -45,7 +45,11 @@ class UnlockService : Service() {
             val i = Intent(ctx, UnlockService::class.java)
             if (action != null) i.action = action
             if (minutes > 0) i.putExtra(EXTRA_MINUTES, minutes)
-            ContextCompat.startForegroundService(ctx, i)
+            try {
+                ContextCompat.startForegroundService(ctx, i)
+            } catch (e: Exception) {
+                Diag.log(ctx, "startForegroundService failed (${action ?: "start"}): ${e.javaClass.simpleName}")
+            }
         }
 
         fun stop(ctx: Context) {
@@ -114,6 +118,10 @@ class UnlockService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startAsForeground()
         Diag.log(this, "service started (action=${intent?.action ?: "none"})")
+        if (intent == null && !prefs.enabled) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_PAUSE -> {
                 val m = intent.getIntExtra(EXTRA_MINUTES, 15)
@@ -130,6 +138,10 @@ class UnlockService : Service() {
                 maybeShow(preview = false, source = "boot")
             }
             ACTION_PREVIEW -> maybeShow(preview = true, source = "preview")
+        }
+        if (!prefs.enabled && overlay == null) {
+            stopSelf()
+            return START_NOT_STICKY
         }
         return START_STICKY
     }
@@ -159,7 +171,11 @@ class UnlockService : Service() {
     private fun trigger(source: String) {
         stopKeyguardPoll()
         val existing = overlay
-        if (existing != null) { existing.refocus(); return }
+        if (existing != null) {
+            cycleHandled = true
+            existing.refocus()
+            return
+        }
         if (cycleHandled) {
             Diag.log(this, "ignored $source (already handled for this unlock)")
             return
@@ -189,7 +205,10 @@ class UnlockService : Service() {
             return
         }
         Diag.log(this, "showing overlay ($source)")
-        val o = LockOverlay(this, prefs, preview) { overlay = null }
+        val o = LockOverlay(this, prefs, preview) {
+            overlay = null
+            if (!prefs.enabled) stopSelf()
+        }
         overlay = o
         o.show()
     }
@@ -225,6 +244,7 @@ class UnlockService : Service() {
     private fun buildNotification(): android.app.Notification {
         val paused = prefs.isPaused()
         val text = when {
+            !prefs.enabled -> "Previewing challenge"
             !Settings.canDrawOverlays(this) -> "Grant “Display over other apps” in the app to enable the lock"
             paused -> "Paused until " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(prefs.pausedUntil))
             else -> "Watching for unlocks"

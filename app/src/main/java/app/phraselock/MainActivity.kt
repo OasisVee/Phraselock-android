@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -95,6 +96,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        pendingExport = savedInstanceState?.getString("pending_export")?.let {
+            runCatching { PhraseExport.Format.valueOf(it) }.getOrNull()
+        }
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
@@ -106,6 +110,11 @@ class MainActivity : Activity() {
         scroll.addView(content, FrameLayout.LayoutParams(MP, WC))
         setContentView(scroll)
         buildUi()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingExport?.let { outState.putString("pending_export", it.name) }
     }
 
     override fun onResume() {
@@ -458,7 +467,11 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     private fun openOverlaySettings() {
-        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
+            toast("Could not open overlay settings")
+        }
     }
 
     private fun requestNotifications() {
@@ -474,26 +487,41 @@ class MainActivity : Activity() {
     private fun requestBatteryExemption() {
         try {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-        } catch (e: Exception) {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                toast("Could not open battery settings")
+            }
         }
     }
 
     // ================================================================== files
 
+    @Suppress("DEPRECATION")
     private fun pickFile(mime: String, req: Int) {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = mime
         }
-        startActivityForResult(i, req)
+        try {
+            startActivityForResult(i, req)
+        } catch (_: Exception) {
+            toast("No file picker available")
+        }
     }
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) {
+            if (requestCode == REQ_EXPORT) pendingExport = null
+            return
+        }
+        val uri = data?.data ?: run {
+            if (requestCode == REQ_EXPORT) pendingExport = null
+            return
+        }
         when (requestCode) {
             REQ_IMPORT_ADD -> importPhrases(uri, replace = false)
             REQ_IMPORT_REPLACE -> importPhrases(uri, replace = true)
@@ -542,11 +570,17 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun exportPhrases() {
         val items = prefs.phrases
         PhraseExport.chooseFormat(this, items.size) { f ->
             pendingExport = f
-            startActivityForResult(PhraseExport.createIntent(f), REQ_EXPORT)
+            try {
+                startActivityForResult(PhraseExport.createIntent(f), REQ_EXPORT)
+            } catch (_: Exception) {
+                pendingExport = null
+                toast("No file picker available")
+            }
         }
     }
 
@@ -558,13 +592,25 @@ class MainActivity : Activity() {
     }
 
     private fun setBackground(uri: Uri) {
+        val tmp = File(filesDir, "background.tmp")
+        val target = File(filesDir, "background.img")
         try {
-            contentResolver.openInputStream(uri)!!.use { input ->
-                File(filesDir, "background.img").outputStream().use { out -> input.copyTo(out) }
+            val stream = contentResolver.openInputStream(uri) ?: throw IllegalStateException("unreadable")
+            stream.use { input -> tmp.outputStream().use { out -> input.copyTo(out) } }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(tmp.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                toast("That file is not a valid image")
+                return
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
             }
             toast("Background set")
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             toast("Could not read that image")
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -585,10 +631,21 @@ class MainActivity : Activity() {
     }
 
     private fun askText(title: String, onOk: (String) -> Unit) {
-        val et = EditText(this).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val et = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            textSize = 15f
+            setTextColor(C_TEXT)
+            setHintTextColor(C_MUTED)
+            background = rounded(C_FIELD, 12, C_STROKE)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+        }
+        val box = FrameLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+            addView(et, FrameLayout.LayoutParams(MP, WC))
+        }
         AlertDialog.Builder(this)
             .setTitle(title)
-            .setView(et)
+            .setView(box)
             .setPositiveButton("OK") { _, _ -> onOk(et.text.toString()) }
             .setNegativeButton("Cancel", null)
             .show()

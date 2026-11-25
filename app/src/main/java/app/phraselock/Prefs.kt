@@ -108,7 +108,12 @@ class Prefs(ctx: Context) {
                 val out = ArrayList<PhraseItem>(arr.length())
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    out.add(PhraseItem(o.getString("t"), o.optString("c", "General"), o.optString("d", "normal")))
+                    val text = if (o.isNull("t")) "" else o.optString("t", "")
+                    if (text.isNotBlank()) {
+                        val cat = if (o.isNull("c")) "General" else o.optString("c", "General").ifEmpty { "General" }
+                        val diff = if (o.isNull("d")) "normal" else o.optString("d", "normal").ifEmpty { "normal" }
+                        out.add(PhraseItem(text, cat, diff))
+                    }
                 }
                 val result: List<PhraseItem> = if (out.isEmpty()) Phrases.DEFAULTS else out
                 cachedPhrases = CachedPhrases(raw, result)
@@ -124,7 +129,7 @@ class Prefs(ctx: Context) {
             }
             val json = arr.toString()
             sp.edit().putString("phrases_json", json).apply()
-            if (value.isNotEmpty()) cachedPhrases = CachedPhrases(json, value.toList())
+            cachedPhrases = if (value.isNotEmpty()) CachedPhrases(json, value.toList()) else null
         }
 
     // --- emergency password (PBKDF2, never stored in clear) --------------------

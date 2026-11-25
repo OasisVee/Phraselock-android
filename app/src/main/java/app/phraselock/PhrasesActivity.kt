@@ -84,10 +84,18 @@ class PhrasesActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        pendingExport = savedInstanceState?.getString("pending_export")?.let {
+            runCatching { PhraseExport.Format.valueOf(it) }.getOrNull()
+        }
         all.addAll(prefs.phrases)
         buildUi()
         rebuildCategories()
         refilter()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingExport?.let { outState.putString("pending_export", it.name) }
     }
 
     override fun onDestroy() {
@@ -195,6 +203,7 @@ class PhrasesActivity : Activity() {
             setPadding(0, dp(4), 0, dp(24))
             adapter = this@PhrasesActivity.adapter
             setOnItemClickListener { _, _, pos, _ ->
+                if (pos !in shown.indices) return@setOnItemClickListener
                 hideKeyboard(search)
                 showEditor(shown[pos])
             }
@@ -412,30 +421,40 @@ class PhrasesActivity : Activity() {
                 val cat = catField.text.toString().trim().ifEmpty { "General" }
                 val item = PhraseItem(t, cat, chosen)
                 if (editing) all[index] = item else all.add(item)
-                afterChange(if (editing) "Saved" else "Added")
-                if (!editing && !shown.contains(all.size - 1)) toast("Added (hidden by the current filters)")
+                saveAndRefresh()
+                val msg = when {
+                    editing -> "Saved"
+                    !shown.contains(all.size - 1) -> "Added (hidden by current filters)"
+                    else -> "Added"
+                }
+                toast(msg)
                 dialog.dismiss()
             }
             if (editing) {
                 dialog.getButton(AlertDialog.BUTTON_NEUTRAL).apply {
                     setTextColor(C_BAD)
-                    setOnClickListener { deleteAt(index); dialog.dismiss() }
+                    setOnClickListener { if (deleteAt(index)) dialog.dismiss() }
                 }
             }
         }
         dialog.show()
     }
 
-    private fun deleteAt(index: Int) {
-        if (all.size <= 1) { toast("Keep at least one phrase"); return }
+    private fun deleteAt(index: Int): Boolean {
+        if (all.size <= 1) { toast("Keep at least one phrase"); return false }
         all.removeAt(index)
         afterChange("Deleted")
+        return true
     }
 
-    private fun afterChange(message: String) {
+    private fun saveAndRefresh() {
         prefs.phrases = ArrayList(all)
         rebuildCategories()
         refilter(resetScroll = false)
+    }
+
+    private fun afterChange(message: String) {
+        saveAndRefresh()
         toast(message)
     }
 
@@ -463,15 +482,24 @@ class PhrasesActivity : Activity() {
     private fun exportAll() {
         PhraseExport.chooseFormat(this, all.size) { f ->
             pendingExport = f
-            startActivityForResult(PhraseExport.createIntent(f), REQ_EXPORT)
+            try {
+                startActivityForResult(PhraseExport.createIntent(f), REQ_EXPORT)
+            } catch (_: Exception) {
+                pendingExport = null
+                toast("No file picker available")
+            }
         }
     }
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_EXPORT || resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
+        if (requestCode != REQ_EXPORT) return
+        if (resultCode != RESULT_OK) {
+            pendingExport = null
+            return
+        }
+        val uri = data?.data ?: run { pendingExport = null; return }
         val f = PhraseExport.resolveFormat(this, uri, pendingExport)
         pendingExport = null
         toast(if (PhraseExport.write(this, uri, f, ArrayList(all))) "Exported ${all.size} phrases" else "Could not write that file")
