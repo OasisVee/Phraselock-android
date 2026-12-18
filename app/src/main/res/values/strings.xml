@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">PhraseLock</string>
+    <string name="device_admin_description">Protects PhraseLock from being easily disabled or uninstalled.</string>
+    <string name="device_admin_disable_warning">Disabling device admin makes PhraseLock easier to stop or uninstall.</string>
 </resources>

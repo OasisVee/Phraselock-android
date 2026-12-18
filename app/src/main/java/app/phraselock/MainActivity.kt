@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.TimePickerDialog
+import android.app.admin.DevicePolicyManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -216,7 +217,7 @@ class MainActivity : Activity() {
 
     private fun buildSetupCard() {
         setupSummary = tv("", 12f, C_MUTED)
-        val c = card("Setup", "Three quick permissions so unlocks can be caught reliably.", setupSummary)
+        val c = card("Setup", "Permissions so unlocks can be caught reliably.", setupSummary)
         permRow(
             c, "Display over other apps", "Required to show the challenge",
             { Settings.canDrawOverlays(this) }, "Allowed", "Allow"
@@ -231,6 +232,10 @@ class MainActivity : Activity() {
                 (getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)
             }, "Exempt", "Exempt"
         ) { requestBatteryExemption() }
+        permRow(
+            c, "Device admin", "Harder to stop or uninstall",
+            { PhraseLockAdminReceiver.isActive(this) }, "Active", "Enable"
+        ) { requestDeviceAdmin() }
     }
 
     private fun buildPhrasesCard() {
@@ -493,6 +498,18 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
                 toast("Could not open battery settings")
             }
+        }
+    }
+
+    private fun requestDeviceAdmin() {
+        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, PhraseLockAdminReceiver.component(this@MainActivity))
+            putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, getString(R.string.device_admin_description))
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            toast("Could not open device admin settings")
         }
     }
 
