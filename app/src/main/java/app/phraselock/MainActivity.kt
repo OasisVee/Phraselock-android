@@ -67,6 +67,8 @@ class MainActivity : Activity() {
         const val REQ_IMPORT_REPLACE = 2
         const val REQ_BACKGROUND = 3
         const val REQ_EXPORT = 4
+        const val REQ_BACKUP_SAVE = 5
+        const val REQ_BACKUP_RESTORE = 6
         const val REQ_NOTIF = 10
     }
 
@@ -133,6 +135,7 @@ class MainActivity : Activity() {
         buildLookCard()
         buildScheduleCard()
         buildSafetyCard()
+        buildBackupCard()
         buildDiagnosticsCard()
 
         val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "" }
@@ -371,6 +374,15 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun buildBackupCard() {
+        val c = card("Backup", "Save or restore all settings, phrases, stats, password, and background.")
+        btnRow(
+            c,
+            actionBtn("Save backup", Kind.TONAL) { saveBackup() },
+            actionBtn("Restore backup", Kind.OUTLINE) { pickFile("*/*", REQ_BACKUP_RESTORE) }
+        )
+    }
+
     private fun buildDiagnosticsCard() {
         val c = card("Diagnostics", "If unlocks aren't caught: lock, unlock once, then open the log.")
         btnRow(
@@ -544,6 +556,8 @@ class MainActivity : Activity() {
             REQ_IMPORT_REPLACE -> importPhrases(uri, replace = true)
             REQ_BACKGROUND -> setBackground(uri)
             REQ_EXPORT -> exportTo(uri)
+            REQ_BACKUP_SAVE -> writeBackup(uri)
+            REQ_BACKUP_RESTORE -> restoreBackup(uri)
         }
     }
 
@@ -629,6 +643,59 @@ class MainActivity : Activity() {
         } finally {
             tmp.delete()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun saveBackup() {
+        try {
+            startActivityForResult(SettingsBackup.createExportIntent(), REQ_BACKUP_SAVE)
+        } catch (_: Exception) {
+            toast("No file picker available")
+        }
+    }
+
+    private fun writeBackup(uri: Uri) {
+        val ok = SettingsBackup.writeToUri(this, uri, prefs)
+        toast(if (ok) "Backup saved" else "Could not write backup file")
+    }
+
+    private fun restoreBackup(uri: Uri) {
+        when (val result = SettingsBackup.readAndParse(this, uri)) {
+            is SettingsBackup.ParseResult.Error -> toast(result.message)
+            is SettingsBackup.ParseResult.Ok -> {
+                val data = result.data
+                val phrasesLabel = if (data.phrases.isEmpty()) "existing phrases kept"
+                    else "${data.phrases.size} ${if (data.phrases.size == 1) "phrase" else "phrases"}"
+                val parts = mutableListOf(
+                    phrasesLabel,
+                    "all settings",
+                    "XP ${data.xp} / ${data.completions} done"
+                )
+                if (data.hasPassword) parts.add("emergency password")
+                if (data.hasBackground) parts.add("background image")
+                val note = if (data.enabled && !Settings.canDrawOverlays(this)) {
+                    "\n\nNote: Grant “Display over other apps” after restoring to turn PhraseLock back on."
+                } else ""
+                AlertDialog.Builder(this)
+                    .setTitle("Restore backup?")
+                    .setMessage("This replaces your current setup with: ${parts.joinToString(", ")}.$note")
+                    .setPositiveButton("Restore") { _, _ ->
+                        SettingsBackup.apply(this, prefs, data)
+                        rebuildUi()
+                        toast("Backup restored")
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun rebuildUi() {
+        permRows.clear()
+        themeSwatches.clear()
+        content.removeAllViews()
+        buildUi()
+        refreshStatus()
     }
 
     // ================================================================== emergency password

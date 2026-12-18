@@ -160,4 +160,18 @@ class Prefs(ctx: Context) {
             hash(pw, Base64.decode(s, Base64.NO_WRAP))
         )
     }
+
+    /** Returns Base64-encoded PBKDF2 (salt, hash) for backup, or null if no password is set. */
+    fun emergencyPasswordBackup(): Pair<String, String>? {
+        val s = sp.getString("pw_salt", null) ?: return null
+        val h = sp.getString("pw_hash", null) ?: return null
+        return s to h
+    }
+
+    fun restoreEmergencyPassword(saltB64: String, hashB64: String) {
+        sp.edit()
+            .putString("pw_salt", saltB64)
+            .putString("pw_hash", hashB64)
+            .apply()
+    }
 }
