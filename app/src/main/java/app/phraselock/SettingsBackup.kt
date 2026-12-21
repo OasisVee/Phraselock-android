@@ -29,7 +29,9 @@ object SettingsBackup {
         val resetOnError: Boolean,
         val keepCorrect: Boolean,
         val disablePaste: Boolean,
+        val disableBackspace: Boolean,
         val minDelaySeconds: Int,
+        val lockoutPerMistakeSeconds: Int,
         val maxAttempts: Int,
         val lockoutSeconds: Int,
         val difficulty: String,
@@ -83,7 +85,9 @@ object SettingsBackup {
             .put("reset_on_error", prefs.resetOnError)
             .put("keep_correct_on_error", prefs.keepCorrect)
             .put("disable_paste", prefs.disablePaste)
+            .put("disable_backspace", prefs.disableBackspace)
             .put("min_delay_seconds", prefs.minDelaySeconds)
+            .put("lockout_per_mistake_seconds", prefs.lockoutPerMistakeSeconds)
             .put("max_attempts", prefs.maxAttempts)
             .put("lockout_seconds", prefs.lockoutSeconds)
             .put("difficulty", prefs.difficulty)
@@ -196,7 +200,9 @@ object SettingsBackup {
                     resetOnError = s.optBoolean("reset_on_error", true),
                     keepCorrect = s.optBoolean("keep_correct_on_error", false),
                     disablePaste = s.optBoolean("disable_paste", false),
+                    disableBackspace = s.optBoolean("disable_backspace", false),
                     minDelaySeconds = s.optInt("min_delay_seconds", 0).coerceIn(0, 120),
+                    lockoutPerMistakeSeconds = s.optInt("lockout_per_mistake_seconds", 0).coerceIn(0, 60),
                     maxAttempts = s.optInt("max_attempts", 0).coerceIn(0, 20),
                     lockoutSeconds = s.optInt("lockout_seconds", 15).coerceIn(5, 300),
                     difficulty = validDiff,
@@ -234,7 +240,9 @@ object SettingsBackup {
         prefs.resetOnError = data.resetOnError
         prefs.keepCorrect = data.keepCorrect
         prefs.disablePaste = data.disablePaste
+        prefs.disableBackspace = data.disableBackspace
         prefs.minDelaySeconds = data.minDelaySeconds
+        prefs.lockoutPerMistakeSeconds = data.lockoutPerMistakeSeconds
         prefs.maxAttempts = data.maxAttempts
         prefs.lockoutSeconds = data.lockoutSeconds
         prefs.difficulty = data.difficulty

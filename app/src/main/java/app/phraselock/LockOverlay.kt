@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.Log
@@ -22,6 +23,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -46,11 +49,85 @@ private class GuardFrame(c: Context) : FrameLayout(c) {
     }
 }
 
-/** EditText that can refuse paste from its context menu. */
-private class GuardedEditText(c: Context, var blockPaste: Boolean) : EditText(c) {
+/** EditText that can refuse paste and/or block backspace, deletions, cut, and moving the cursor back. */
+private class GuardedEditText(
+    c: Context,
+    var blockPaste: Boolean,
+    var blockBackspace: Boolean = false,
+) : EditText(c) {
+
+    var allowProgrammaticEdit = false
+
+    init {
+        if (blockBackspace) {
+            filters = arrayOf(InputFilter { source, start, end, dest, dstart, dend ->
+                if (!blockBackspace || allowProgrammaticEdit) return@InputFilter null
+                val deletedLen = dend - dstart
+                if (deletedLen > 0) {
+                    val oldSlice = dest.subSequence(dstart, dend).toString()
+                    val newSlice = source.subSequence(start, end).toString()
+                    if (!newSlice.startsWith(oldSlice)) {
+                        return@InputFilter dest.subSequence(dstart, dend)
+                    }
+                }
+                null
+            })
+        }
+    }
+
+    fun setProgrammaticText(value: CharSequence) {
+        allowProgrammaticEdit = true
+        try {
+            setText(value)
+            setSelection(text?.length ?: 0)
+        } finally {
+            allowProgrammaticEdit = false
+        }
+    }
+
     override fun onTextContextMenuItem(id: Int): Boolean {
         if (blockPaste && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText)) return true
+        if (blockBackspace && id == android.R.id.cut) return true
         return super.onTextContextMenuItem(id)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (blockBackspace && (event.keyCode == KeyEvent.KEYCODE_DEL || event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val base = super.onCreateInputConnection(outAttrs) ?: return null
+        if (!blockBackspace) return base
+        return object : InputConnectionWrapper(base, true) {
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = true
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean = true
+            override fun sendKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_DEL || event.keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+                    return true
+                }
+                return super.sendKeyEvent(event)
+            }
+        }
+    }
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        if (blockBackspace && !allowProgrammaticEdit) {
+            val len = text?.length ?: 0
+            if (selStart != len || selEnd != len) {
+                post {
+                    if (blockBackspace && !allowProgrammaticEdit) {
+                        val curLen = text?.length ?: 0
+                        if (selectionStart != curLen || selectionEnd != curLen) {
+                            setSelection(curLen)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -202,7 +279,7 @@ class LockOverlay(
         progressBar.progressTintList = android.content.res.ColorStateList.valueOf(th.accent)
         if (prefs.showProgress) challengePanel.addView(progressBar, LinearLayout.LayoutParams(MATCH, dp(8)))
 
-        input = GuardedEditText(ctx, prefs.disablePaste)
+        input = GuardedEditText(ctx, prefs.disablePaste, prefs.disableBackspace)
         input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         input.setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
@@ -224,10 +301,15 @@ class LockOverlay(
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 val e = s ?: return
+                if (input.allowProgrammaticEdit) {
+                    lastLen = e.length
+                    updateProgress()
+                    return
+                }
                 // Heuristic paste guard: gesture typing adds one word at a time, a paste adds a lot.
                 if (prefs.disablePaste && e.length - lastLen > 30) {
                     lastLen = 0
-                    e.clear()
+                    input.setProgrammaticText("")
                     setStatus("Pasting is disabled.", th.error)
                     return
                 }
@@ -346,7 +428,7 @@ class LockOverlay(
         roundView.text = "Round ${round + 1} of ${prefs.requiredRepeats.coerceAtLeast(1)}"
         progressBar.max = current.text.length
         lastLen = 0
-        input.setText("")
+        input.setProgrammaticText("")
         updateProgress()
     }
 
@@ -462,16 +544,26 @@ class LockOverlay(
         if (prefs.resetOnError) {
             if (prefs.keepCorrect) {
                 val n = correctPrefixBounds(typedRaw, current.text).first
-                input.setText(typedRaw.substring(0, n))
-                input.setSelection(input.text.length)
+                input.setProgrammaticText(typedRaw.substring(0, n))
             } else {
-                input.setText("")
+                input.setProgrammaticText("")
             }
         }
+        val perMistake = prefs.lockoutPerMistakeSeconds
+        val perMistakeLock = if (perMistake > 0) perMistake * sessionErrors else 0
         val max = prefs.maxAttempts
-        if (max > 0 && attempts >= max) {
+        val attemptLock = if (max > 0 && attempts >= max) {
             attempts = 0
-            countdown(prefs.lockoutSeconds.coerceAtLeast(1), th.error, { "Locked out — try again in ${it}s" }) {}
+            prefs.lockoutSeconds.coerceAtLeast(1)
+        } else 0
+        val lockSeconds = maxOf(perMistakeLock, attemptLock)
+        if (lockSeconds > 0) {
+            val isPerMistake = perMistakeLock >= attemptLock
+            val errCount = sessionErrors
+            countdown(lockSeconds, th.error, {
+                if (isPerMistake) "Mistake #$errCount — locked out for ${it}s"
+                else "Locked out — try again in ${it}s"
+            }) {}
         }
     }
 

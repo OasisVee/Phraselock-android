@@ -283,9 +283,15 @@ class MainActivity : Activity() {
             prefs.keepCorrect = it
         }
         toggleRow(c, "Block pasting", null, prefs.disablePaste) { prefs.disablePaste = it }
+        toggleRow(c, "Disable backspace", "Can't delete or edit what you've typed", prefs.disableBackspace) {
+            prefs.disableBackspace = it
+        }
         divider(c)
         stepperRow(c, "Wait before typing", "Seconds of forced delay", prefs.minDelaySeconds, 0, 120, 5, { if (it == 0) "Off" else "${it}s" }) {
             prefs.minDelaySeconds = it
+        }
+        stepperRow(c, "Lockout per mistake", "Adds this delay for each mistake", prefs.lockoutPerMistakeSeconds, 0, 60, 1, { if (it == 0) "Off" else "${it}s" }) {
+            prefs.lockoutPerMistakeSeconds = it
         }
         stepperRow(c, "Attempts before lockout", "Wrong submits allowed", prefs.maxAttempts, 0, 20, 1, { if (it == 0) "Off" else "$it" }) {
             prefs.maxAttempts = it
