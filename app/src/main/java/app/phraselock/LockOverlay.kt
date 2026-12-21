@@ -339,7 +339,7 @@ class LockOverlay(
     // ------------------------------------------------------------------ challenge logic
 
     private fun newRound() {
-        current = Phrases.pick(items, previousPhrase, prefs.difficultyWeighting)
+        current = Phrases.pickNext(prefs, items, previousPhrase, prefs.difficultyWeighting)
         previousPhrase = current.text
         if (!preview) prefs.lastPhrase = current.text
         phraseView.text = current.text

@@ -1,8 +1,9 @@
 package app.phraselock
 
 import android.graphics.Color
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Calendar
-import kotlin.random.Random
 
 data class PhraseItem(
     val text: String,
@@ -171,17 +172,142 @@ object Phrases {
         return all.filter { it.difficulty == p.difficulty }.ifEmpty { all }
     }
 
+    private val rng = SecureRandom()
+
+    /** Stateless weighted/unweighted random pick backed by OS cryptographic entropy. */
     fun pick(items: List<PhraseItem>, previous: String?, weighted: Boolean): PhraseItem {
         if (items.size == 1) return items[0]
         val cands = items.filter { it.text != previous }.ifEmpty { items }
-        if (!weighted) return cands.random()
+        if (!weighted) return cands[rng.nextInt(cands.size)]
         val total = cands.sumOf { weight(it.difficulty) }
-        var r = Random.nextInt(total)
+        var r = rng.nextInt(total)
         for (c in cands) {
             r -= weight(c.difficulty)
             if (r < 0) return c
         }
         return cands.last()
+    }
+
+    /**
+     * Draws the next phrase from a persistent SecureRandom-shuffled deck so large lists never
+     * repeat or feel sequential across unlocks or restarts. Uses Fisher-Yates when unweighted
+     * (or all weights match) and Efraimidis-Spirakis when difficulty weighting is active so
+     * harder phrases appear earlier while every phrase still appears once per cycle.
+     */
+    fun pickNext(prefs: Prefs, items: List<PhraseItem>, previous: String?, weighted: Boolean): PhraseItem {
+        if (items.size <= 1) return items.firstOrNull() ?: DEFAULTS[0]
+
+        val sig = poolSignature(items, weighted)
+        var order = if (prefs.shuffleSig == sig) parseOrder(prefs.shuffleOrder, items.size) else null
+        var pos = prefs.shufflePos
+
+        if (order == null || pos !in order.indices) {
+            order = buildShuffledOrder(items, previous, weighted)
+            pos = 0
+            saveDeck(prefs, sig, order, 0)
+        }
+
+        var chosenPos = pos
+        if (previous != null && items[order[chosenPos]].text == previous) {
+            // Look ahead for a different phrase and swap so the skipped one stays in this cycle.
+            val swapPos = (chosenPos + 1 until order.size).firstOrNull { items[order[it]].text != previous }
+            if (swapPos != null) {
+                val tmp = order[chosenPos]
+                order[chosenPos] = order[swapPos]
+                order[swapPos] = tmp
+                saveDeck(prefs, sig, order, chosenPos)
+            } else {
+                // Only duplicates of `previous` remain in the tail; start a fresh shuffled deck.
+                order = buildShuffledOrder(items, previous, weighted)
+                chosenPos = 0
+                saveDeck(prefs, sig, order, 0)
+            }
+        }
+
+        val item = items[order[chosenPos]]
+        val nextPos = chosenPos + 1
+        if (nextPos >= order.size) {
+            // Cycle complete — pre-shuffle the next cycle on disk.
+            saveDeck(prefs, sig, buildShuffledOrder(items, item.text, weighted), 0)
+        } else {
+            prefs.shufflePos = nextPos
+        }
+        return item
+    }
+
+    private fun saveDeck(prefs: Prefs, sig: String, order: IntArray, pos: Int) {
+        prefs.shuffleSig = sig
+        prefs.shuffleOrder = order.joinToString(",")
+        prefs.shufflePos = pos
+    }
+
+    private fun buildShuffledOrder(items: List<PhraseItem>, previous: String?, weighted: Boolean): IntArray {
+        val n = items.size
+        val firstWeight = weight(items[0].difficulty)
+        val uniformWeights = !weighted || items.all { weight(it.difficulty) == firstWeight }
+
+        val order = if (uniformWeights) {
+            IntArray(n) { it }.also { arr ->
+                for (i in n - 1 downTo 1) {
+                    val j = rng.nextInt(i + 1)
+                    val tmp = arr[i]
+                    arr[i] = arr[j]
+                    arr[j] = tmp
+                }
+            }
+        } else {
+            val keys = DoubleArray(n) { i ->
+                val u = rng.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
+                Math.log(u) / weight(items[i].difficulty)
+            }
+            Array(n) { it }
+                .apply { sortWith { a, b -> keys[b].compareTo(keys[a]) } }
+                .toIntArray()
+        }
+
+        // Prevent repeating the last phrase from the previous cycle on the first draw.
+        if (previous != null && n > 1 && items[order[0]].text == previous) {
+            val others = (1 until n).filter { items[order[it]].text != previous }
+            if (others.isNotEmpty()) {
+                val swapIdx = others[rng.nextInt(others.size)]
+                val tmp = order[0]
+                order[0] = order[swapIdx]
+                order[swapIdx] = tmp
+            }
+        }
+        return order
+    }
+
+    private fun parseOrder(raw: String, expectedSize: Int): IntArray? {
+        if (raw.isEmpty()) return null
+        val parts = raw.split(",")
+        if (parts.size != expectedSize) return null
+        val seen = BooleanArray(expectedSize)
+        val out = IntArray(expectedSize)
+        for (i in parts.indices) {
+            val v = parts[i].toIntOrNull() ?: return null
+            if (v !in 0 until expectedSize || seen[v]) return null
+            seen[v] = true
+            out[i] = v
+        }
+        return out
+    }
+
+    private fun poolSignature(items: List<PhraseItem>, weighted: Boolean): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update((if (weighted) 1 else 0).toByte())
+        for (item in items) {
+            md.update(item.text.toByteArray(Charsets.UTF_8))
+            md.update(0.toByte())
+            md.update(item.difficulty.toByteArray(Charsets.UTF_8))
+            md.update(0.toByte())
+        }
+        val digest = md.digest()
+        val sb = StringBuilder(16)
+        for (i in 0 until 8) {
+            sb.append("%02x".format(digest[i]))
+        }
+        return sb.toString()
     }
 }
 

@@ -87,6 +87,9 @@ class Prefs(ctx: Context) {
     var firstTryStreak by int("first_try_streak", 0)
     var completions by int("completions", 0)
     var lastPhrase by str("last_phrase", "")
+    var shuffleSig by str("shuffle_sig", "")
+    var shuffleOrder by str("shuffle_order", "")
+    var shufflePos by int("shuffle_pos", 0)
     val level: Int get() = xp / 100 + 1
 
     // --- phrases ---------------------------------------------------------------
