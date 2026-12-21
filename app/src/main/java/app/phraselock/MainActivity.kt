@@ -113,6 +113,7 @@ class MainActivity : Activity() {
         scroll.addView(content, FrameLayout.LayoutParams(MP, WC))
         setContentView(scroll)
         buildUi()
+        AppUpdater.check(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

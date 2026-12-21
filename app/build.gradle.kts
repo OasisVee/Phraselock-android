@@ -11,8 +11,8 @@ android {
         applicationId = "app.phraselock"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.2.0"
+        versionCode = providers.gradleProperty("versionCode").orElse("2").get().toInt()
+        versionName = providers.gradleProperty("versionName").orElse("1.2.0").get()
     }
 
     signingConfigs {

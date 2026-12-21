@@ -24,8 +24,12 @@ Not ported: multi-monitor, GIF backgrounds, sounds, tray, watchdog, hotkeys, foc
 
 ## Build
 
-**No Android Studio:** push this folder to its own GitHub repo, open *Actions → Build APK → Run workflow*,
-download the `phraselock-debug-apk` artifact, and install `app-debug.apk` (allow "install unknown apps").
+**No Android Studio:** open *Actions → Build APK → Run workflow*, download the `phraselock-debug-apk`
+artifact, and install `app-debug.apk` (allow "install unknown apps"). To publish a release, push a tag
+in `vMAJOR.MINOR.PATCH` format (for example `v1.2.1`); the workflow attaches the APK to a GitHub release.
+Configure the repository secret `DEBUG_KEYSTORE_BASE64` with a base64-encoded stable `debug.keystore`
+(alias `androiddebugkey`, password `android`) before publishing releases, so users can install updates
+over earlier versions.
 
 **Android Studio:** open the folder, let it sync, Run.
 
@@ -53,3 +57,4 @@ download the `phraselock-debug-apk` artifact, and install `app-debug.apk` (allow
 
 * targetSdk is 34 (minSdk 26). Foreground service type is `specialUse`.
 * Overnight schedules (e.g. 22:00–06:00) work; the day filter applies to the current day.
+* PhraseLock checks the latest GitHub release on launch and offers its release page when a newer APK is available.
