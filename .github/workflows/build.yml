@@ -1,7 +1,13 @@
 name: Build APK
 on:
   push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -36,13 +42,58 @@ jobs:
               echo "Failed to decode debug.keystore.base64" >&2
               exit 1
             fi
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            echo "Release builds require a stable keystore; configure DEBUG_KEYSTORE_BASE64" >&2
+            exit 1
           else
             echo "No keystore found; generating temporary debug keystore"
             keytool -genkeypair -noprompt -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
+      - name: Read release version
+        id: release-version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            major="${BASH_REMATCH[1]}"
+            minor="${BASH_REMATCH[2]}"
+            patch="${BASH_REMATCH[3]}"
+          else
+            echo "Release tags must use vMAJOR.MINOR.PATCH (for example v1.2.1)" >&2
+            exit 1
+          fi
+          if (( ${#major} > 4 || minor > 999 || patch > 999 )); then
+            echo "Release version components exceed supported limits" >&2
+            exit 1
+          fi
+          version_code=$((major * 1000000 + minor * 1000 + patch))
+          if (( version_code > 2147483647 )); then
+            echo "Release version exceeds Android's versionCode limit" >&2
+            exit 1
+          fi
+          echo "version_name=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+        env:
+          VERSION_NAME: ${{ steps.release-version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.release-version.outputs.version_code }}
+        run: |
+          if [ -n "$VERSION_NAME" ]; then
+            gradle assembleDebug --no-daemon -PversionName="$VERSION_NAME" -PversionCode="$VERSION_CODE"
+            cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/phraselock-v${VERSION_NAME}.apk"
+          else
+            gradle assembleDebug --no-daemon
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: phraselock-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: PhraseLock ${{ steps.release-version.outputs.version_name }}
+          files: app/build/outputs/apk/debug/phraselock-${{ github.ref_name }}.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: true
