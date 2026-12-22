@@ -623,22 +623,47 @@ class LockOverlay(
                 input.setProgrammaticText("")
             }
         }
-        val perMistake = prefs.lockoutPerMistakeSeconds
-        val perMistakeLock = if (perMistake > 0) perMistake * sessionErrors else 0
+        val typos = editDistance(norm(typedRaw), norm(current.text)).coerceAtLeast(1)
+        val perTypo = prefs.lockoutPerMistakeSeconds
+        val perTypoLock = if (perTypo > 0) perTypo * typos else 0
         val max = prefs.maxAttempts
         val attemptLock = if (max > 0 && attempts >= max) {
             attempts = 0
             prefs.lockoutSeconds.coerceAtLeast(1)
         } else 0
-        val lockSeconds = maxOf(perMistakeLock, attemptLock)
+        val lockSeconds = maxOf(perTypoLock, attemptLock)
         if (lockSeconds > 0) {
-            val isPerMistake = perMistakeLock >= attemptLock
-            val errCount = sessionErrors
+            val isPerTypo = perTypoLock >= attemptLock
+            val typoLabel = if (typos == 1) "1 typo" else "$typos typos"
             countdown(lockSeconds, th.error, {
-                if (isPerMistake) "Mistake #$errCount — locked out for ${it}s"
+                if (isPerTypo) "$typoLabel — locked out for ${it}s"
                 else "Locked out — try again in ${it}s"
             }) {}
         }
+    }
+
+    /** Levenshtein edit distance: counts substitutions, insertions, and deletions as typos. */
+    private fun editDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var prev = IntArray(b.length + 1) { it }
+        var curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            val ca = a[i - 1]
+            for (j in 1..b.length) {
+                val cost = if (ca == b[j - 1]) 0 else 1
+                val sub = prev[j - 1] + cost
+                val del = prev[j] + 1
+                val ins = curr[j - 1] + 1
+                curr[j] = minOf(sub, minOf(del, ins))
+            }
+            val tmp = prev
+            prev = curr
+            curr = tmp
+        }
+        return prev[b.length]
     }
 
     // ------------------------------------------------------------------ emergency unlock
