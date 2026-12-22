@@ -21,6 +21,8 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -42,10 +44,18 @@ private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
 /** Swallows BACK so the overlay can't be dismissed with the back gesture. */
-private class GuardFrame(c: Context) : FrameLayout(c) {
+private class GuardFrame(
+    c: Context,
+    var onFocusRegained: (() -> Unit)? = null,
+) : FrameLayout(c) {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK) return true
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus) onFocusRegained?.invoke()
     }
 }
 
@@ -180,6 +190,8 @@ class LockOverlay(
             root = view
             newRound()
             wm.addView(view, params())
+            applyImmersive(view)
+            view.post { applyImmersive(view) }
             if (prefs.minDelaySeconds > 0) {
                 countdown(prefs.minDelaySeconds, th.accent, { "Please wait… ${it}s" }) {}
             } else {
@@ -204,9 +216,30 @@ class LockOverlay(
     }
 
     fun refocus() {
-        if (root == null || !::input.isInitialized || emergencyPanel.visibility == View.VISIBLE) return
+        val r = root ?: return
+        applyImmersive(r)
+        if (!::input.isInitialized || emergencyPanel.visibility == View.VISIBLE) return
         input.requestFocus()
         handler.postDelayed({ imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }, 300)
+    }
+
+    private fun applyImmersive(view: View) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            view.windowInsetsController?.let { c ->
+                c.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                c.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            view.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+        }
     }
 
     private fun finishChallenge(completed: Boolean) {
@@ -221,15 +254,28 @@ class LockOverlay(
         onFinished()
     }
 
+    @Suppress("DEPRECATION")
     private fun params() = WindowManager.LayoutParams(
         WindowManager.LayoutParams.MATCH_PARENT,
         WindowManager.LayoutParams.MATCH_PARENT,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        0, // focusable + touchable, so the keyboard works
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_FULLSCREEN or
+            WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
         PixelFormat.OPAQUE
     ).apply {
         softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
             WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+        if (Build.VERSION.SDK_INT >= 28) {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            fitInsetsTypes = 0
+        }
         title = "PhraseLock"
     }
 
@@ -237,7 +283,19 @@ class LockOverlay(
 
     private fun buildUi(): FrameLayout {
         val frame = GuardFrame(ctx)
+        frame.onFocusRegained = { applyImmersive(frame) }
         frame.setBackgroundColor(th.bg)
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < 30) {
+            frame.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+        }
 
         loadBackground()?.let { bmp ->
             val iv = ImageView(ctx)
@@ -254,7 +312,23 @@ class LockOverlay(
         val col = LinearLayout(ctx)
         col.orientation = LinearLayout.VERTICAL
         col.gravity = Gravity.CENTER
-        col.setPadding(dp(18), dp(18), dp(18), dp(18))
+        val pad = dp(18)
+        col.setPadding(pad, pad, pad, pad)
+        frame.setOnApplyWindowInsetsListener { _, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                col.setPadding(pad + cutout.left, pad + cutout.top, pad + cutout.right, pad + maxOf(cutout.bottom, ime.bottom))
+                WindowInsets.CONSUMED
+            } else {
+                @Suppress("DEPRECATION")
+                val topCutout = if (Build.VERSION.SDK_INT >= 28) insets.displayCutout?.safeInsetTop ?: 0 else 0
+                @Suppress("DEPRECATION")
+                val bottomInset = insets.systemWindowInsetBottom
+                col.setPadding(pad, pad + topCutout, pad, pad + bottomInset)
+                insets
+            }
+        }
         scroll.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
         frame.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
 
