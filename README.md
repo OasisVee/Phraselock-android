@@ -1,6 +1,6 @@
 # PhraseLock for Android
 
-An Android port of [PhraseLock](https://github.com/OasisVee/phraselock) (MIT, © nanana677777): every time you
+An Android port of [PhraseLock](https://github.com/nanana677777/phraselock) (MIT, © nanana677777): every time you
 unlock the phone, a full-screen typing challenge appears and you have to type the phrase before you can use the phone.
 
 > Personal discipline tool, **not** a security feature. Android never lets an ordinary app block the
