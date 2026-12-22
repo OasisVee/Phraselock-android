@@ -666,7 +666,7 @@ class LockOverlay(
         val msg = label("", 14f, th.error)
         val unlock = {
             if (prefs.verifyEmergencyPassword(pw.text.toString())) {
-                if (!preview) prefs.firstTryStreak = 0
+                if (!preview) prefs.resetStats()
                 finishChallenge(false)
             } else {
                 msg.text = "Wrong password."
