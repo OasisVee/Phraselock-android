@@ -92,7 +92,13 @@ class Prefs(ctx: Context) {
     var shuffleSig by str("shuffle_sig", "")
     var shuffleOrder by str("shuffle_order", "")
     var shufflePos by int("shuffle_pos", 0)
-    val level: Int get() = xp / 100 + 1
+    val level: Int get() = xp / 100
+
+    fun resetStats() {
+        xp = 0
+        firstTryStreak = 0
+        completions = 0
+    }
 
     // --- phrases ---------------------------------------------------------------
     // The list can grow to thousands of entries, so the parsed result is cached (shared by every
